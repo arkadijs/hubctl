@@ -22,11 +22,11 @@ bin/$(OS)/gotests:
 	go install github.com/cweill/gotests/gotests@latest
 
 cel:
-	GOMEMLIMIT=1024MiB nice -n 10 go build -p 4 -o bin/$(OS)/cel github.com/arkadijs/hubctl/cmd/cel
+	go build -o bin/$(OS)/cel github.com/arkadijs/hubctl/cmd/cel
 .PHONY: cel
 
 build:
-	GOMEMLIMIT=1024MiB nice -n 10 go build -p 4 \
+	go build \
 		-o bin/$(OS)/hubctl \
 		-ldflags="-s -w \
 		-X 'github.com/arkadijs/hubctl/cmd/hubctl/util.ref=$(REF)' \
@@ -37,7 +37,7 @@ build:
 .PHONY: build
 
 build-with-api:
-	GOMEMLIMIT=1024MiB nice -n 10 go build -p 4 \
+	go build \
 		-o bin/$(OS)/hubctl \
 		-tags="api" \
 		-ldflags="-s -w \
@@ -54,11 +54,11 @@ fmt:
 .PHONY: fmt
 
 vet:
-	GOMEMLIMIT=1024MiB nice -n 10 go vet -p 4 -composites=false github.com/arkadijs/hubctl/...
+	go vet -composites=false github.com/arkadijs/hubctl/...
 .PHONY: vet
 
 lint:
-	GOMEMLIMIT=1024MiB nice -n 10 golangci-lint run --concurrency=4 ./...
+	golangci-lint run ./...
 .PHONY: lint
 
 loc: bin/$(OS)/gocloc
@@ -70,7 +70,7 @@ staticcheck: bin/$(OS)/staticcheck
 .PHONY: staticcheck
 
 test:
-	GOMEMLIMIT=1024MiB nice -n 10 go test -p 4 -timeout 60s github.com/arkadijs/hubctl/cmd/hubctl/...
+	go test -timeout 60s github.com/arkadijs/hubctl/cmd/hubctl/...
 .PHONY: test
 
 clean:

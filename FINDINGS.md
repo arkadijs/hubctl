@@ -1,6 +1,6 @@
 # `hubctl` Technical Findings & Codebase Audit
 
-Recorded: 2026-12-05. Baseline commit: `hubctl` (`arkadijs/hub`) `25bf1f2` (`master`), `hubctl-extensions` (`arkadijs/hub-extensions`, cloned at `/home/arkadi/hubctl-extensions`) `9544dcf` (`master`), `hubctl.wiki` (`agilestacks/hub.wiki`) cloned at `/home/arkadi/hubctl.wiki`.
+Recorded: 2026-12-05. Baseline commit: `hubctl` (`arkadijs/hub`) `25bf1f2` (`master`), `hubctl-extensions` (`arkadijs/hub-extensions`, cloned at `../hubctl-extensions`) `9544dcf` (`master`), `hubctl.wiki` (`agilestacks/hub.wiki`) cloned at `../hubctl.wiki`.
 
 ---
 
@@ -146,7 +146,7 @@ When converting existing production `v1` state files to `v2`, `state.Components[
 
 ## 4. Priority 3 Deep Dive: Renaming `hub` -> `hubctl` and `hub-extensions` -> `hubctl-extensions`
 
-### 4.1 Findings from `/home/arkadi/hubctl-extensions` (`9544dcf`)
+### 4.1 Findings from `../hubctl-extensions` (`9544dcf`)
 
 Inspecting `hubctl-extensions` (formerly `hub-extensions`) revealed crucial prior work and two hidden landmines:
 - **Extension scripts already expect `hubctl` as primary binary name**:
@@ -222,11 +222,7 @@ Current environment: **Go `1.25.14` (`linux/arm64`)** installed locally; `go.mod
 
 ## 7. Build Environment & Test Coverage Baseline
 
-### 7.1 Go Virtual Memory (`RLIMIT_AS`) vs `GOMEMLIMIT` on `linux/arm64`
-- Tested `(ulimit -v 1048576 && nice -n 10 go test -p 4 ...)`: **fails immediately** with `go: error obtaining buildID for go tool asm: signal: segmentation fault (core dumped)` because Go's 64-bit runtime mmaps >1 GiB of virtual address space (`PROT_NONE` / heap arena metadata) at startup despite using <30 MiB RSS.
-- Tested `GOMEMLIMIT=1024MiB nice -n 10 go -C /home/arkadi/hubctl test -v -p 4 -timeout 30s ./cmd/hub/...`: **passes cleanly** (`0.06s` total test execution after compile) while keeping resident memory well under 1 GiB.
-
-### 7.2 Existing Test Coverage Gap
+### 7.1 Existing Test Coverage Gap
 - Out of **19 Go packages** under `cmd/hub/`, **15 packages have zero test files** (`state`, `parameters`, `compose`, `cmd`, `cel`, `crypto`, `kube`, `ext`, `filecache`, `git`, `initialize`, `aws`, `azure`, `gcp`, `metrics`).
 - Only 4 packages have unit tests:
   - `manifest` (`parse_test.go`: 2 tests for YAML parsing and `GenerateLifecycleOrder` cycle detection)
@@ -240,8 +236,8 @@ Current environment: **Go `1.25.14` (`linux/arm64`)** installed locally; `go.mod
 ## 8. Upstream `epam/*` Repositories Audit & Integration Analysis (2026-12-05)
 
 Fetched and audited all relevant upstream repositories under the `epam` GitHub org:
-- **`epam/hubctl`** (`upstream` remote in `/home/arkadi/hubctl`): `upstream/develop` (`91e9802`, 2026-11-14) is **94 commits ahead** of merge-base (`162 files changed, +4575/-1224`); our `master` (`25bf1f2`) is **4 commits ahead** (`8f8eb98 Uncopyright`, `11bee2e Fork extensions`, `70cabf6 Helm check version args`, `25bf1f2 Go bump`). Note: **zero** changes to state format (`state/` only had import-path renames).
-- **`epam/hub-extensions`** (`upstream` remote in `/home/arkadi/hubctl-extensions`): `upstream/develop` (`1b24b10`, identical to `origin/develop`) is **36 commits ahead** of `master` (`77 files changed, +2566/-1738`), plus 6 small unmerged topic branches (`#87`, `#102`, `#109`, `#111`, `#113`, `#115`, `trim-leading-trailing-in-hub-files-env-var`).
+- **`epam/hubctl`** (`upstream` remote in `hubctl`): `upstream/develop` (`91e9802`, 2026-11-14) is **94 commits ahead** of merge-base (`162 files changed, +4575/-1224`); our `master` (`25bf1f2`) is **4 commits ahead** (`8f8eb98 Uncopyright`, `11bee2e Fork extensions`, `70cabf6 Helm check version args`, `25bf1f2 Go bump`). Note: **zero** changes to state format (`state/` only had import-path renames).
+- **`epam/hub-extensions`** (`upstream` remote in `../hubctl-extensions`): `upstream/develop` (`1b24b10`, identical to `origin/develop`) is **36 commits ahead** of `master` (`77 files changed, +2566/-1738`), plus 6 small unmerged topic branches (`#87`, `#102`, `#109`, `#111`, `#113`, `#115`, `trim-leading-trailing-in-hub-files-env-var`).
 - **`epam/hubctl.wiki`**: `0` commits ahead of `agilestacks/hub.wiki` — EPAM froze the GitHub wiki and migrated docs + interactive tutorials to **`epam/hubctl.io`** (MkDocs site, inspected in scratch).
 - **`epam/hub-state`** (inspected in scratch): **Not** a local state editor — it was a GCP Cloud Functions remote index client (`ls`/`show`/`rm` over HTTP) that EPAM itself deprecated and dropped (`fe1ebf8` / `8a168aa`).
 

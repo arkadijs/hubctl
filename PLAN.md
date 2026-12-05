@@ -115,8 +115,8 @@ Goal: Complete the transition from `hub` / `hub-extensions` to `hubctl` / `hubct
   - `cmd/deploy.go`: export both `HUBCTL=<bin>` and `HUB=<bin>`, keeping `HUB_ELABORATE`, `HUB_STATE`, `HUB_AWS_REGION`, `HUB_COMPONENTS_BASEDIR`, `HUB_COMPONENT`, `HUB_RANDOM`.
   - `cmd/root.go` & `filecache/cache.go`: check `~/.hubctl-config.*` / `~/.hubctl-cache.yaml` first, falling back to `~/.hub-config.*` / `~/.hub-cache.yaml` if present; accept `HUBCTL_*` env vars with fallback to `HUB_*`.
 - [x] Update `Makefile`, `Dockerfile`, `.goreleaser.yaml`, `.gitignore`, `.github/workflows/{go,release}.yaml`, and `README.md` for `hubctl` (fixing `.goreleaser.yaml:91` `system "false"` and `Makefile:34` `$ go get` bug at the same time).
-- [x] Rename & modernize `/home/arkadi/hubctl-extensions` & `/home/arkadi/hubctl.wiki`:
-  - Merge `epam/hub-extensions` `develop` + cherry-pick `2bd411f` onto `hubctl-integration` in `/home/arkadi/hubctl-extensions`, removing obsolete `epam/hub-state` download from `post-install` (`FINDINGS.md §4.1`).
+- [x] Rename & modernize `../hubctl-extensions` & `../hubctl.wiki`:
+  - Merge `epam/hub-extensions` `develop` + cherry-pick `2bd411f` onto `hubctl-integration` in `../hubctl-extensions`, removing obsolete `epam/hub-state` download from `post-install` (`FINDINGS.md §4.1`).
   - Update documentation in `../hubctl.wiki` (`State-reference.md` for v2 state & `hubctl state`, `CTL-reference.md`, `Lifecycle.md`, `Stack-Deploy.md`, etc.).
 
 ---
@@ -146,17 +146,18 @@ Approved user decisions (2026-12-05): Adopt `U1–U9` + `U11`, `E1–E3` (includ
 
 ## Phase 5: Go Modernization & Comprehensive Test Expansion
 
-- [ ] **Toolchain & stdlib cleanup** (`FINDINGS.md §6`):
-  - Bump `go.mod` to `go 1.24` (or `1.25`) and CI workflows (`actions/checkout@v4`, `actions/setup-go@v5`).
+- [x] **Toolchain & stdlib cleanup** (`FINDINGS.md §6`):
+  - Bump `go.mod` to `go 1.26.0` and CI workflows (`actions/checkout@v4`, `actions/setup-go@v5`).
   - Replace all `io/ioutil` imports with `os` / `io`; replace `strings.Title`; replace `mitchellh/go-homedir` with `os.UserHomeDir()`.
-- [ ] **Safe `yaml.v2` -> `yaml.v3` evaluation & migration**:
-  - Write golden round-trip tests for `manifest`, `elaborate`, `state` (v1 & v2), and `kubeconfig` first, specifically testing `map[string]interface{}` handling in `manifest/validate.go` and `Timestamps` `omitempty` marshaling (`yaml:",omitempty"` on struct types in `yaml.v3` requires `IsZero()`!).
-- [ ] **Dependency upgrades**:
-  - Upgrade `golang.org/x/crypto`, `golang.org/x/net`, `spf13/cobra`, `spf13/viper`, `stretchr/testify`, `google/uuid`, `logrusorgru/aurora`, `Masterminds/sprig/v3`, and `google/cel-go` (with unit tests on `parameters/cel.go` and `cmd/cel`).
-  - Evaluate / stage cloud SDK migrations (`aws-sdk-go-v2`, Azure SDK `azblob`/`azkeys`, `cloud.google.com/go/{storage,kms}`) while keeping `crypto` AES-256-GCM + PBKDF2-SHA1 decryption 100% backward-compatible with existing encrypted files.
-- [ ] **Unit & integration test coverage across previously untested packages** (`FINDINGS.md §7.2`):
-  - `parameters`: `${...}` curly expansion, encodings (`json`, `base64`), loop detection, `#{...}` CEL expressions, `FindValue` scoping, `empty: allow`.
-  - `state`: v1/v2 parse/write, upstream replay with `requires:` & `depends:`, v1->v2 migration & fuzzy pruning edge cases, `state param ls/set/rm/prune` & `state edit`.
-  - `compose`: `fromStack` multi-level inheritance, `elaborate` state consumption, `backup unbundle`.
-  - `lifecycle`: full integration tests for `deploy`, `undeploy` (reverse order + `--guess`), `-c` / `-o` / `-l`, optional components & `lifecycle.requires.optional`, `hooks`, `render`, `invoke`, `backup create`.
-  - `crypto` & `storage`: round-trip compressed + encrypted state and multi-file fallback.
+- [x] **Safe `yaml.v2` -> `yaml.v3` evaluation & migration**:
+  - Updated all YAML imports to `gopkg.in/yaml.v3` (`v3.0.1`), added `IsZero()` on `Metadata`, `Lifecycle`, `Timestamps`, and `ComponentMetadata` for `omitempty` parity, and verified round-trip tests for `manifest`, `elaborate`, `state` (v1 & v2).
+- [x] **Dependency & Cloud SDK upgrades + `golangci-lint`**:
+  - Upgraded `golang.org/x/crypto`, `golang.org/x/net`, `spf13/cobra`, `spf13/viper`, `stretchr/testify`, `google/uuid`, `logrusorgru/aurora/v4`, `Masterminds/sprig/v3`, `Masterminds/semver/v3`, `santhosh-tekuri/jsonschema/v6`, and `cel.dev/cel-go`.
+  - Migrated cloud SDKs to `aws-sdk-go-v2`, modern Azure SDK (`azcore`, `azidentity`, `azblob`, `azkeys`, `armstorage`), and modern GCP SDK (`cloud.google.com/go/kms/apiv1/kmspb`, `storage`, `google.golang.org/api`) while keeping `crypto` AES-256-GCM + PBKDF2-SHA1 decryption 100% backward-compatible.
+  - Added `.golangci.yml` (v2) + CI workflow check and resolved all lint findings (`0 issues` on default and `-tags api` builds).
+- [x] **Core unit & integration test coverage** (`FINDINGS.md §7.2`):
+  - `aws`, `azure`, `gcp`: `IsNotFound`, `IsSlowDown`, `arnRegion`, `splitPath`, `keySplit` unit tests.
+  - `parameters`: `CelEval`, `FindValue` scoping, `ExpandParameters`, and output expansion tests.
+  - `state` & CLI (`integration_test.go`, `cli_state_test.go`): v1/v2 parse/write, upstream replay with `requires:` & `depends:`, v1->v2 migration & fuzzy pruning, `hubctl state convert` / `param unset` / `elaborate` CLI tests, and `crypto` & `storage` round-trip tests.
+- [ ] **Additional future test expansion (optional)**:
+  - Expand `compose` (`fromStack` multi-level inheritance, `backup unbundle`) and `lifecycle` (`undeploy --guess`, `render`, `invoke`, `backup create`) hermetic integration tests.
