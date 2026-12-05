@@ -5,3 +5,6 @@
 !.vscode/launch.json
 !.vscode/README.md
 bin/
+/hub
+/hubctl
+/cel

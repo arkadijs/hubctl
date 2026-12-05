@@ -1,13 +1,16 @@
-FROM alpine:3.13
-ARG FULLNAME="Agile Stacks"
-LABEL maintainer="${FULLNAME} <support@agilestacks.com>"
-RUN \
-    apk update && apk upgrade && \
-    apk add --no-cache \
-        aws-cli \
-        bash \
-        git \
-        git-subtree \
-        jq && \
-    rm -rf /var/cache/apk/*
-COPY bin/linux/hub /usr/local/bin/hub
+FROM alpine:3.20
+
+RUN apk --no-cache add \
+    aws-cli \
+    bash \
+    ca-certificates \
+    curl \
+    git \
+    git-subtree \
+    jq \
+    yq
+
+COPY bin/linux/hubctl /usr/local/bin/hubctl
+RUN ln -s /usr/local/bin/hubctl /usr/local/bin/hub
+
+ENTRYPOINT ["hubctl"]
