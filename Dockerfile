@@ -10,7 +10,7 @@
 #             docker / kubernetes profile, `hubctl toolbox`). No ENTRYPOINT, so a pod can run
 #             `sleep infinity`. Published as ghcr.io/arkadijs/hubctl-toolbox.
 
-FROM alpine:3.20 AS runner
+FROM alpine:3.24 AS runner
 
 ARG TARGETARCH
 # hubctl-extensions repository (URL or path) and branch or tag baked into the image
@@ -62,7 +62,7 @@ ENTRYPOINT ["hubctl"]
 
 
 # Azure CLI in a virtualenv (no apk package). Same base, so the venv runs unchanged in the toolbox.
-FROM alpine:3.20 AS azure-cli
+FROM alpine:3.24 AS azure-cli
 # Pinned; bump deliberately (Dependabot does not track Dockerfile ARGs).
 ARG AZURE_CLI_VERSION=2.67.0
 RUN apk --no-cache add python3 py3-pip build-base python3-dev libffi-dev openssl-dev cargo
@@ -73,7 +73,7 @@ RUN python3 -m venv /opt/azure-cli \
 
 
 # Google Cloud CLI (gcloud) from the official tarball; uses the system python3.
-FROM alpine:3.20 AS gcloud
+FROM alpine:3.24 AS gcloud
 ARG TARGETARCH
 ARG GOOGLE_CLOUD_CLI_VERSION=500.0.0
 RUN apk --no-cache add curl python3 \
