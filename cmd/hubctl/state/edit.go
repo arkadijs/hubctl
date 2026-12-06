@@ -86,8 +86,11 @@ func MigrateStateFiles(elaboratePaths, statePaths, outputStatePaths []string, op
 	}
 
 	if backup && len(outputStatePaths) == 0 && sourceFilename != "" && !strings.Contains(sourceFilename, "://") {
-		if rawBytes, readErr := os.ReadFile(sourceFilename); readErr == nil {
-			bakPath := sourceFilename + ".v1.bak"
+		bakPath := sourceFilename + ".v1.bak"
+		if _, statErr := os.Stat(bakPath); statErr == nil {
+			// the first backup holds the original v1 content: never overwrite it
+			util.Warn("Keeping existing backup `%s`", bakPath)
+		} else if rawBytes, readErr := os.ReadFile(sourceFilename); readErr == nil {
 			if err := os.WriteFile(bakPath, rawBytes, 0600); err != nil {
 				return nil, fmt.Errorf("unable to write backup `%s`: %w", bakPath, err)
 			}
