@@ -12,14 +12,14 @@ All three repositories sit side-by-side in the same parent directory:
 - `.` (`hubctl`) — main Go repository (`origin`: `https://github.com/arkadijs/hubctl.git`, branch `main`).
   - `cmd/hubctl/`:
     - `cmd/` — Cobra CLI root and subcommands (`elaborate`, `deploy`, `undeploy`, `explain`, `render`, `invoke`, `backup`, `pull`, `kubeconfig`, `extensions`, `init`, `util`, `version`, `state`).
-    - `manifest/` — YAML manifest types, JSON Schema validation, `depends` topological sort (`GenerateLifecycleOrder`), parameter flattening, well-known parameters.
+    - `manifest/` — YAML manifest types, JSON Schema validation, `depends` topological sort (`GenerateLifecycleOrder`), parameter flattening.
     - `compose/` — `elaborate` stack assembly (`fromStack` inheritance, parameter/output merging, `requires`/`provides` wiring) and `backup unbundle`.
     - `parameters/` — parameter locking, `${...}` curly & `#{...}` CEL evaluation, `FindValue` scoping, `ExpandParameters`, and output expansion.
     - `state/` — state YAML types (`StateManifest`, `StateStep`), v2 schema & v1->v2 migration, parsing, merging, background throttled writer, `explain`, and `state` editing/pruning.
     - `lifecycle/` — `deploy` / `undeploy` / `invoke` / `render` / `backup` execution loop, implementation probing, stdout `Outputs:` & OTP secret capture, `requires`/`provides` checks, ready probes, templating (curly, mustache, Go/Sprig).
     - `storage/` — multi-backend I/O (local FS, `s3://`, `gs://`, `az://`) with lockfile checks, gzip compression, and `crypto/` envelope encryption.
     - `ext/` — extension discovery (`./.hubctl`, `./.hub`, `$HUBCTL_EXTENSIONS`, `$HUB_EXTENSIONS`, `~/.hubctl`, `~/.hub`, `/usr/local/share/{hubctl,hub}`, `/usr/share/{hubctl,hub}`, `$PATH`) and `extensions install/update`.
-    - `kube/`, `aws/`, `azure/`, `gcp/`, `git/`, `filecache/`, `metrics/`, `api/` (`-tags api` SuperHub client).
+    - `kube/`, `aws/`, `azure/`, `gcp/`, `git/`. (The `api/` SuperHub client, `metrics/` usage reporting and `filecache/` packages were removed; the SaaS no longer exists. `hubctl` sends no telemetry.)
   - `cmd/cel/` — standalone CEL evaluation helper CLI.
   - `test/` — manifest fixtures.
 - `../hubctl.wiki` — cloned documentation wiki (`https://github.com/arkadijs/hubctl.wiki.git`, branch `master`). Keep documentation synchronized here as features change.
@@ -57,10 +57,25 @@ go vet -composites=false ./...
 
 # Lint
 golangci-lint run ./...
+
+# Small static musl build via Docker (golang:alpine) -> bin/linux-musl/hubctl-linux-<arch>-musl
+make build-musl            # GOARCH=arm64, UPX=1 optional
 ```
+
+CI (`.github/workflows/go.yaml`) runs tests + lint on ubuntu/macos and a `musl` job (amd64 + arm64) that builds, checks the binary is static, and smoke-tests it on Alpine and Debian. `release.yaml` attaches `hubctl-linux-<arch>-musl[-upx]` to the GoReleaser release.
 
 ## Working Conventions
 - **Branching**: Work on `main` / base branch by default across `hubctl`, `hubctl-extensions`, and `hubctl.wiki` unless explicitly asked to create a branch.
 - **Commits & Pushes**: Do not commit or push to git remotes (`hubctl`, `hubctl.wiki`, `hubctl-extensions`) unless explicitly asked by the user. When committing, include AI / Antigravity attribution.
 - **Integration-First Testing**: Prefer realistic, hermetic integration tests exercising real YAML manifests, scripted components (`deploy` / `undeploy` / `backup`), compressed & encrypted state files, partial redeployments (`-c`, `-o`, `-l`), state v1->v2 migration, and `hubctl state` mutations.
 - **Keep Documents Current**: Update `FINDINGS.md` when uncovering subtleties or design trade-offs, and keep `PLAN.md` in sync as work progresses.
+
+## Resource rules for builds and sub-agents
+Run compiles/tests single-threaded and at low priority (shared ARM board):
+`nice -n 10 env GOMAXPROCS=1 GOFLAGS="-p=1 -gcflags=all=-c=1" go test -race -parallel 1 ./cmd/...` — one build at a time, also for sub-agents.
+`make build-musl` builds the static musl binary in Docker; `make image` builds `ghcr.io/arkadijs/hubctl` locally. Extensions are named `hubctl-*` (`hub-*` symlinks kept) and use `.hubctl/` as working dir.
+
+## Compatibility quirks to preserve
+- State v2 (commit `3d842ce`) is unreadable by `hub` and older `hubctl`; never write v2 over a shared state without the migrate/`--force` paths and their `.v1.bak` + warning.
+- S3 state keys are normalized (`s3://b/d/x` is key `d/x`). Older `hub`/hubctl stored the URL path verbatim (`/d/x`, wire path `//`): reads fall back to that legacy key with a warning; the next write creates the normalized object and then deletes the legacy one (migration; old tools no longer find the state). Keep the fallback. GCS and Azure strip the slash.
+- `hubctl-extensions` needs Go `yq` v4.16+ (`yq e ...`), not the Python `yq` 3.x.

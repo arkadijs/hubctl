@@ -7,6 +7,8 @@
 package config
 
 import (
+	"errors"
+	"fmt"
 	"log"
 	"os"
 
@@ -15,7 +17,6 @@ import (
 
 var (
 	ConfigFile string
-	CacheFile  string
 
 	AwsProfile                  string
 	AwsRegion                   string
@@ -48,11 +49,12 @@ var (
 	GitBinDefault = "/usr/bin/git"
 )
 
-func Update() {
+// Update validates and applies global flags.
+func Update() error {
 	if LogDestination == "stdout" {
 		log.SetOutput(os.Stdout)
 	} else if LogDestination != "stderr" {
-		log.Fatalf("Unknown --log-destination `%s`", LogDestination)
+		return fmt.Errorf("Unknown --log-destination `%s`", LogDestination)
 	}
 
 	if Trace {
@@ -68,7 +70,7 @@ func Update() {
 	switch EncryptionMode {
 	case "true":
 		if CryptoPassword == "" && CryptoAwsKmsKeyArn == "" && CryptoAzureKeyVaultKeyId == "" && CryptoGcpKmsKeyName == "" {
-			log.Fatal("For --encrypted=true, set HUB_CRYPTO_PASSWORD='random password' or\n\tHUB_CRYPTO_AWS_KMS_KEY_ARN='arn:aws:kms:...' or\n\tHUB_CRYPTO_AZURE_KEYVAULT_KEY_ID='https://*.vault.azure.net/keys/...' or\n\tHUB_CRYPTO_GCP_KMS_KEY_NAME='projects/*/locations/*/keyRings/my-key-ring/cryptoKeys/my-key'")
+			return errors.New("For --encrypted=true, set HUB_CRYPTO_PASSWORD='random password' or\n\tHUB_CRYPTO_AWS_KMS_KEY_ARN='arn:aws:kms:...' or\n\tHUB_CRYPTO_AZURE_KEYVAULT_KEY_ID='https://*.vault.azure.net/keys/...' or\n\tHUB_CRYPTO_GCP_KMS_KEY_NAME='projects/*/locations/*/keyRings/my-key-ring/cryptoKeys/my-key'")
 		}
 		Encrypted = true
 	case "false":
@@ -76,7 +78,7 @@ func Update() {
 	case "if-key-set":
 		Encrypted = CryptoPassword != "" || CryptoAwsKmsKeyArn != "" || CryptoAzureKeyVaultKeyId != "" || CryptoGcpKmsKeyName != ""
 	default:
-		log.Fatalf("Unknown --encrypted `%s`", EncryptionMode)
+		return fmt.Errorf("Unknown --encrypted `%s`", EncryptionMode)
 	}
 
 	tty := isatty.IsTerminal(os.Stdout.Fd()) || isatty.IsTerminal(os.Stderr.Fd())
@@ -89,6 +91,7 @@ func Update() {
 	case "autodetect":
 		Tty = tty
 	default:
-		log.Fatalf("Unknown --tty `%s`", TtyMode)
+		return fmt.Errorf("Unknown --tty `%s`", TtyMode)
 	}
+	return nil
 }
