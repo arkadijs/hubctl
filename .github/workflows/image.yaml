@@ -48,6 +48,9 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.IMAGE }}
+          labels: |
+            org.opencontainers.image.title=hubctl
+            org.opencontainers.image.description=Stack composition and lifecycle tool with extensions
           tags: |
             type=edge,branch=main
             type=sha
@@ -122,41 +125,54 @@ jobs:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: cosign sign --yes "${IMAGE}@${DIGEST}"
 
+  # The toolbox is a big image (azure-cli, gcloud), so each architecture is built natively on its own
+  # runner and the two single-arch images are merged into one multi-arch tag afterwards:
+  #   toolbox (amd64) \
+  #                    >-- push-by-digest --> toolbox-merge: `imagetools create` + cosign
+  #   toolbox (arm64) /
+  # The arm64 runner is a repository variable so it can be pointed at a self-hosted runner:
+  #   gh variable set ARM64_RUNNER --body <runner label>     (default: GitHub-hosted ubuntu-24.04-arm)
   toolbox:
-    # `toolbox` stage of the Dockerfile: the runner image plus helm, terraform, az, gcloud, vim.
-    # Same triggers and tags as the runner image, published as ghcr.io/arkadijs/hubctl-toolbox.
-    runs-on: ubuntu-latest
+    name: toolbox (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ${{ vars.ARM64_RUNNER || 'ubuntu-24.04-arm' }}
+    runs-on: ${{ matrix.runner }}
     env:
       TOOLBOX_IMAGE: ghcr.io/arkadijs/hubctl-toolbox
+      PUSH: ${{ (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) }}
     permissions:
       contents: read
       packages: write
-      id-token: write
     steps:
       - name: Check out code
         uses: actions/checkout@v7
 
-      - name: Download static musl binaries
+      - name: Download the static musl binary
         uses: actions/download-artifact@v8
         with:
-          pattern: hubctl-linux-*-musl
+          pattern: hubctl-linux-${{ matrix.arch }}-musl
           path: bin/linux-musl
           merge-multiple: true
 
-      - name: Keep only the plain (non-UPX) binaries
-        run: |
-          set -eu
-          rm -f bin/linux-musl/*-upx
-          chmod +x bin/linux-musl/hubctl-linux-*-musl
+      - name: Make it executable
+        run: chmod +x bin/linux-musl/hubctl-linux-*-musl
 
-      - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
 
-      - name: Image metadata and tags
+      - name: Image metadata
         id: meta
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.TOOLBOX_IMAGE }}
+          labels: |
+            org.opencontainers.image.title=hubctl-toolbox
+            org.opencontainers.image.description=hubctl with helm, terraform, aws, az and gcloud CLIs for deploying stacks from a container or a Kubernetes pod
           tags: |
             type=edge,branch=main
             type=sha
@@ -164,25 +180,26 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=ref,event=pr
 
-      - name: Build single-arch toolbox for smoke tests
+      - name: Build for smoke tests (native ${{ matrix.arch }})
         uses: docker/build-push-action@v7
         with:
           context: .
           target: toolbox
-          platforms: linux/amd64
+          platforms: linux/${{ matrix.arch }}
           load: true
           push: false
           tags: hubctl-toolbox:ci
           build-args: |
             REVISION=${{ github.sha }}
-          cache-from: type=gha,scope=toolbox
-          cache-to: type=gha,mode=max,scope=toolbox
+          cache-from: type=gha,scope=toolbox-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=toolbox-${{ matrix.arch }}
 
       - name: Smoke test
         run: |
           set -eu
           docker run --rm hubctl-toolbox:ci sh -c '
             set -eu
+            uname -m
             hubctl version
             helm version --short
             terraform version | head -1
@@ -197,36 +214,111 @@ jobs:
           test "$(docker image inspect hubctl-toolbox:ci --format '{{json .Config.Entrypoint}}')" = null
 
       - name: Log in to ghcr.io
-        if: (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')))
+        if: env.PUSH == 'true'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build multi-arch toolbox (pushed unless pull request)
+      - name: Push by digest (no tag yet)
         id: build
+        if: env.PUSH == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
           target: toolbox
-          platforms: linux/amd64,linux/arm64
-          push: ${{ (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) }}
-          tags: ${{ steps.meta.outputs.tags }}
+          platforms: linux/${{ matrix.arch }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             VERSION=${{ steps.meta.outputs.version }}
             REVISION=${{ github.sha }}
+          outputs: type=image,name=${{ env.TOOLBOX_IMAGE }},push-by-digest=true,name-canonical=true,push=true
           sbom: true
           provenance: mode=max
-          cache-from: type=gha,scope=toolbox
+          cache-from: type=gha,scope=toolbox-${{ matrix.arch }}
 
-      - name: Install cosign
-        if: (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')))
-        uses: sigstore/cosign-installer@v3
-
-      - name: Sign image by digest (keyless)
-        if: (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')))
+      - name: Export the digest
+        if: env.PUSH == 'true'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${DIGEST#sha256:}"
+
+      - name: Upload the digest
+        if: env.PUSH == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: toolbox-digest-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  toolbox-merge:
+    name: toolbox (multi-arch tags)
+    needs: toolbox
+    if: (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')))
+    runs-on: ubuntu-latest
+    env:
+      TOOLBOX_IMAGE: ghcr.io/arkadijs/hubctl-toolbox
+    permissions:
+      contents: read
+      packages: write
+      id-token: write   # cosign keyless signing
+    steps:
+      - name: Download the digests
+        uses: actions/download-artifact@v8
+        with:
+          pattern: toolbox-digest-*
+          path: /tmp/digests
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Image metadata and tags
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.TOOLBOX_IMAGE }}
+          tags: |
+            type=edge,branch=main
+            type=sha
+            type=semver,pattern=v{{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create the multi-arch tags from the per-arch digests
+        working-directory: /tmp/digests
+        run: |
+          set -eu
+          test "$(ls | wc -l)" = 2   # amd64 + arm64
+          # shellcheck disable=SC2046
+          docker buildx imagetools create \
+            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            $(printf "${TOOLBOX_IMAGE}@sha256:%s " *)
+
+      - name: Inspect
+        id: inspect
+        run: |
+          set -eu
+          tag="${{ steps.meta.outputs.version }}"
+          docker buildx imagetools inspect "${TOOLBOX_IMAGE}:${tag}"
+          digest="$(docker buildx imagetools inspect "${TOOLBOX_IMAGE}:${tag}" --format '{{json .Manifest}}' | jq -r .digest)"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          platforms="$(docker buildx imagetools inspect "${TOOLBOX_IMAGE}:${tag}" --format '{{json .Manifest}}' | jq -r '[.manifests[].platform | select(.os != "unknown") | .architecture] | sort | join(",")')"
+          test "$platforms" = "amd64,arm64"
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign the multi-arch image by digest (keyless)
+        env:
+          DIGEST: ${{ steps.inspect.outputs.digest }}
         run: cosign sign --yes "${TOOLBOX_IMAGE}@${DIGEST}"
