@@ -148,7 +148,7 @@ func init() {
 	extensionsInstallCmd.Flags().StringVar(&extensionsRepo, "repo", ext.ExtensionsGitRemote,
 		"Git repository remote URL with extensions")
 	extensionsInstallCmd.Flags().StringVar(&extensionsChannel, "channel", ext.ExtensionsRef,
-		"Git branch or tag name in remote git repository")
+		"Git branch, tag name or commit hash in remote git repository")
 
 	extensionsCmd.AddCommand(extensionsInstallCmd)
 	extensionsCmd.AddCommand(extensionsUpdateCmd)

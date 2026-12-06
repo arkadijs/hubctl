@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 
 	"github.com/arkadijs/hubctl/cmd/hubctl/config"
 	"github.com/arkadijs/hubctl/cmd/hubctl/git"
@@ -22,6 +23,25 @@ const (
 	ExtensionsGitRemote = "https://github.com/arkadijs/hubctl-extensions.git"
 	ExtensionsRef       = "main"
 )
+
+type gitStep struct {
+	args []string
+	dir  string
+}
+
+var commitRef = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+
+// cloneSteps returns the git commands that fetch `ref` into `dir`. A branch or tag name is cloned
+// directly (`git clone -b`); a commit hash cannot be, so it is cloned and checked out (detached).
+func cloneSteps(repo, ref, dir string) []gitStep {
+	if commitRef.MatchString(ref) {
+		return []gitStep{
+			{args: []string{"git", "clone", repo, dir}},
+			{args: []string{"git", "checkout", "-q", ref}, dir: dir},
+		}
+	}
+	return []gitStep{{args: []string{"git", "clone", "-b", ref, repo, dir}}}
+}
 
 func defaultExtensionsDir() string {
 	home, err := os.UserHomeDir()
@@ -55,19 +75,21 @@ func Install(repo, ref, dir string) error {
 		return nil
 	}
 
-	args := []string{"git", "clone", "-b", ref, repo, dir}
-	cmd := exec.Cmd{
-		Path:   git.GitBinPath(),
-		Args:   args,
-		Stdin:  os.Stdin,
-		Stdout: os.Stdout,
-		Stderr: os.Stderr,
-	}
-	if config.Debug {
-		log.Printf("Cloning extensions repository: %v", cmd.Args)
-	}
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("unable to install extensions from %s (%s) into `%s`: %w", repo, ref, dir, err)
+	for _, step := range cloneSteps(repo, ref, dir) {
+		cmd := exec.Cmd{
+			Path:   git.GitBinPath(),
+			Args:   step.args,
+			Dir:    step.dir,
+			Stdin:  os.Stdin,
+			Stdout: os.Stdout,
+			Stderr: os.Stderr,
+		}
+		if config.Debug {
+			log.Printf("Cloning extensions repository: %v", cmd.Args)
+		}
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("unable to install extensions from %s (%s) into `%s`: %w", repo, ref, dir, err)
+		}
 	}
 
 	if err := runHookInDir(dir, "post-install", false); err != nil {
