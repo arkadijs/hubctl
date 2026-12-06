@@ -1,0 +1,31 @@
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      cloud-sdks:
+        patterns:
+          - "github.com/aws/*"
+          - "github.com/Azure/*"
+          - "cloud.google.com/*"
+          - "google.golang.org/*"
+          - "golang.org/x/*"
+          - "go.opentelemetry.io/*"
+      go-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
