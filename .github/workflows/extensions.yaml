@@ -25,19 +25,19 @@ jobs:
 
     steps:
       - name: Check out hubctl
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: hubctl
 
       - name: Check out hubctl-extensions (with bats submodules)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: arkadijs/hubctl-extensions
           path: hubctl-extensions
           submodules: recursive
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: hubctl/go.mod
           cache-dependency-path: hubctl/go.sum
