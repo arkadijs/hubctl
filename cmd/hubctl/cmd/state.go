@@ -7,6 +7,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -21,21 +22,21 @@ import (
 )
 
 var (
-	stateDryRun             bool
-	stateBackup             bool
-	stateOutput             string
-	stateElaborate          string
-	stateComponent          string
-	stateAllComponents      bool
-	stateIncludeComponents  bool
-	stateObsoleteOnly       bool
-	stateKeepUnmatched      bool
-	stateKeepUndeclared     bool
-	stateKeepOrphans        bool
-	stateFormatJSON         bool
-	stateFormatYAML         bool
-	stateEditor             string
-	stateParamEnv           string
+	stateDryRun            bool
+	stateBackup            bool
+	stateOutput            string
+	stateElaborate         string
+	stateComponent         string
+	stateAllComponents     bool
+	stateIncludeComponents bool
+	stateObsoleteOnly      bool
+	stateKeepUnmatched     bool
+	stateKeepUndeclared    bool
+	stateKeepOrphans       bool
+	stateFormatJSON        bool
+	stateFormatYAML        bool
+	stateEditor            string
+	stateParamEnv          string
 )
 
 var stateCmd = &cobra.Command{
@@ -45,6 +46,64 @@ var stateCmd = &cobra.Command{
 - migrate v1 state files to component-scoped v2 format with fuzzy output pruning;
 - interactively edit decrypted state YAML in $EDITOR;
 - inspect, set, drop, or prune obsolete stack and component parameters/outputs.`,
+}
+
+var stateValidateCmd = &cobra.Command{
+	Use:     "validate [hub.yaml.elaborate] hub.yaml.state",
+	Aliases: []string{"check"},
+	Short:   "Check state file consistency (and consistency with the manifest)",
+	Long: `Read a v1 or v2 state file as-is and report problems:
+- state version, top-level outputs in v2, unknown statuses;
+- components in state but not in manifest, and the other way around;
+- duplicated or unknown 'lifecycle.order' entries;
+- outputs stored under the wrong component, outputs kept by undeployed components;
+- stack outputs that differ from a recomputation (needs the manifest);
+- 'provides' pointing to missing components;
+- stack status inconsistent with component statuses, interrupted operations.
+
+Exit code is 1 when errors are found, 0 when only warnings or notes. Use --json for machine output.`,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if len(args) != 1 && len(args) != 2 {
+			return errors.New("state validate expects [hub.yaml.elaborate] <hub.yaml.state>")
+		}
+		var elaborateFiles []string
+		stateArgIdx := 0
+		if len(args) == 2 {
+			elaborateFiles = util.SplitPaths(args[0])
+			stateArgIdx = 1
+		} else if stateElaborate != "" {
+			elaborateFiles = util.SplitPaths(stateElaborate)
+		}
+		report, err := state.ValidateStateFiles(elaborateFiles, util.SplitPaths(args[stateArgIdx]))
+		if err != nil {
+			return err
+		}
+		if stateFormatJSON {
+			out, err := json.MarshalIndent(report, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(out))
+		} else {
+			fmt.Printf("State version %d, status `%s`\n", report.Version, report.Status)
+			if !report.ManifestChecked {
+				fmt.Println("(no manifest given: manifest and stack output checks skipped)")
+			}
+			for _, i := range report.Issues {
+				comp := ""
+				if i.Component != "" {
+					comp = " [" + i.Component + "]"
+				}
+				fmt.Printf("%-7s %s%s: %s\n", i.Level, i.Code, comp, i.Message)
+			}
+			fmt.Printf("%d error(s), %d warning(s), %d note(s)\n",
+				report.Count(state.LevelError), report.Count(state.LevelWarning), report.Count(state.LevelInfo))
+		}
+		if report.HasErrors() {
+			return fmt.Errorf("state validation failed: %d error(s)", report.Count(state.LevelError))
+		}
+		return nil
+	},
 }
 
 var stateMigrateCmd = &cobra.Command{
@@ -468,6 +527,9 @@ func init() {
 	stateMigrateCmd.Flags().BoolVar(&stateKeepUndeclared, "keep-undeclared", false, "Keep component outputs not declared in component manifest")
 	stateMigrateCmd.Flags().BoolVar(&stateKeepOrphans, "keep-orphans", false, "Keep components not present in elaborate manifest")
 
+	stateValidateCmd.Flags().StringVarP(&stateElaborate, "elaborate", "m", "", "Optional hub.yaml.elaborate to validate against")
+	stateValidateCmd.Flags().BoolVar(&stateFormatJSON, "json", false, "JSON output")
+
 	stateEditCmd.Flags().StringVar(&stateEditor, "editor", "", "Editor command override (defaults to $VISUAL, $EDITOR, or vi)")
 
 	stateParamLsCmd.Flags().StringVarP(&stateComponent, "component", "c", "", "Filter by component qualifier")
@@ -502,6 +564,6 @@ func init() {
 	stateParamCmd.AddCommand(stateParamLsCmd, stateParamGetCmd, stateParamSetCmd, stateParamRmCmd, stateParamPruneCmd)
 	stateOutputCmd.AddCommand(stateOutputLsCmd, stateOutputRmCmd)
 	stateComponentCmd.AddCommand(stateComponentLsCmd, stateComponentRmCmd)
-	stateCmd.AddCommand(stateMigrateCmd, stateEditCmd, stateParamCmd, stateOutputCmd, stateComponentCmd)
+	stateCmd.AddCommand(stateMigrateCmd, stateValidateCmd, stateEditCmd, stateParamCmd, stateOutputCmd, stateComponentCmd)
 	RootCmd.AddCommand(stateCmd)
 }
