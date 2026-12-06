@@ -1,0 +1,125 @@
+name: Image
+
+# Reusable: builds the multi-arch runner image from the static musl binaries
+# (artifacts `hubctl-linux-<arch>-musl` uploaded earlier in the same run by the caller).
+#   pull_request  -> build + smoke test only, nothing is pushed
+#   push to main  -> push `edge` and `sha-<short>`
+#   tag v*.*.*    -> push `vX.Y.Z`, `X.Y`, `latest`
+# Pushed images get cosign keyless signatures plus SBOM and provenance attestations.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/arkadijs/hubctl
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write   # push to ghcr.io (skipped on pull requests)
+      id-token: write   # cosign keyless signing
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Download static musl binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: hubctl-linux-*-musl
+          path: bin/linux-musl
+          merge-multiple: true
+
+      - name: Keep only the plain (non-UPX) binaries
+        run: |
+          set -eu
+          rm -f bin/linux-musl/*-upx
+          chmod +x bin/linux-musl/hubctl-linux-*-musl
+          ls -l bin/linux-musl
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Image metadata and tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=edge,branch=main
+            type=sha
+            type=semver,pattern=v{{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=ref,event=pr
+
+      - name: Build single-arch image for smoke tests
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: hubctl:ci
+          build-args: |
+            EXTENSIONS_REF=main
+            REVISION=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test
+        run: |
+          set -eu
+          docker run --rm hubctl:ci version
+          docker run --rm --entrypoint hub hubctl:ci version
+          # extensions are baked in and discoverable
+          docker run --rm hubctl:ci ls --help
+          docker run --rm hubctl:ci doctor >/dev/null
+          docker run --rm --entrypoint sh hubctl:ci -c '
+            set -eu
+            test -x /usr/local/share/hubctl/hubctl-ls
+            test -x /usr/local/share/hubctl/hub-ls   # pre-rename compatibility symlink
+            jq --version; kubectl version --client >/dev/null; aws --version; git --version; node --version
+            # extensions need mikefarah yq v4 (`yq e ...`), not the Python jq wrapper
+            yq --version | grep -q mikefarah
+            test "$(echo "a: 1" | yq e .a -)" = 1
+            # a real extension run (needs column, the hubdir helper from <ext>/bin which hubctl puts on
+            # PATH for extensions, jq/yq, kubectl)
+            cd "$(mktemp -d)" && hubctl ls >/dev/null'
+
+      - name: Log in to ghcr.io
+        if: (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')))
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build multi-arch image (pushed unless pull request)
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            EXTENSIONS_REF=main
+            VERSION=${{ steps.meta.outputs.version }}
+            REVISION=${{ github.sha }}
+          sbom: true
+          provenance: mode=max
+          cache-from: type=gha
+
+      - name: Install cosign
+        if: (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')))
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign image by digest (keyless)
+        if: (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')))
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"

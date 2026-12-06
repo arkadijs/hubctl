@@ -1,2 +1,2 @@
 *
-!/bin/linux
+!/bin/linux-musl/hubctl-linux-*-musl

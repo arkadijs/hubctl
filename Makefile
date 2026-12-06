@@ -26,28 +26,57 @@ cel:
 .PHONY: cel
 
 build:
-	go build \
+	go build -trimpath \
 		-o bin/$(OS)/hubctl \
 		-ldflags="-s -w \
 		-X 'github.com/arkadijs/hubctl/cmd/hubctl/util.ref=$(REF)' \
 		-X 'github.com/arkadijs/hubctl/cmd/hubctl/util.commit=$(COMMIT)' \
-		-X 'github.com/arkadijs/hubctl/cmd/hubctl/util.buildAt=$(BUILD_AT)' \
-		-X 'github.com/arkadijs/hubctl/cmd/hubctl/metrics.DDKey=$(DD_CLIENT_API_KEY)'" \
+		-X 'github.com/arkadijs/hubctl/cmd/hubctl/util.buildAt=$(BUILD_AT)'" \
 		github.com/arkadijs/hubctl/cmd/hubctl
 .PHONY: build
 
-build-with-api:
-	go build \
-		-o bin/$(OS)/hubctl \
-		-tags="api" \
-		-ldflags="-s -w \
-		-X 'github.com/arkadijs/hubctl/cmd/hubctl/util.ref=$(REF)' \
-		-X 'github.com/arkadijs/hubctl/cmd/hubctl/util.commit=$(COMMIT)' \
-		-X 'github.com/arkadijs/hubctl/cmd/hubctl/util.buildAt=$(BUILD_AT)' \
-		-X 'github.com/arkadijs/hubctl/cmd/hubctl/metrics.MetricsServiceKey=$(METRICS_API_SECRET)' \
-		-X 'github.com/arkadijs/hubctl/cmd/hubctl/metrics.DDKey=$(DD_CLIENT_API_KEY)'" \
-		github.com/arkadijs/hubctl/cmd/hubctl
-.PHONY: build-with-api
+# Small, fully static, musl-toolchain build (runs on Alpine and any glibc distro).
+# Built inside golang:alpine so the toolchain, net/os-user resolvers and linker are musl-based;
+# the result has no dynamic loader dependency (ldd: "not a dynamic executable").
+# Override GOARCH to cross-compile, e.g. `make build-musl GOARCH=arm64`.
+# `make build-musl UPX=1` additionally compresses the binary (~5x smaller: 63 MB -> 13 MB, but ~1s slower start-up because of LZMA).
+# (inside the container the switch is called USE_UPX: upx(1) itself parses $UPX as command-line options)
+GOARCH     ?= $(shell go env GOARCH)
+GO_IMAGE   ?= golang:1.26-alpine
+MUSL_BUILD_AT ?= $(shell date -u +%Y.%m.%d_%H:%MZ)
+MUSL_OUT   := bin/linux-musl/hubctl-linux-$(GOARCH)-musl
+build-musl:
+	@mkdir -p bin/linux-musl
+	docker run --rm -v "$(CURDIR)":/src -w /src \
+		-e CGO_ENABLED=0 -e GOOS=linux -e GOARCH=$(GOARCH) -e GOFLAGS=-buildvcs=false \
+		-e REF="$(REF)" -e COMMIT="$(COMMIT)" -e BUILD_AT="$(MUSL_BUILD_AT)" \
+		-e OUT="$(MUSL_OUT)" -e USE_UPX="$(UPX)" \
+		-e HOST_UID="$(shell id -u)" -e HOST_GID="$(shell id -g)" \
+		$(GO_IMAGE) sh -euc '\
+			go build -trimpath -tags "netgo osusergo" -o "$$OUT" \
+				-ldflags "-s -w \
+				-X github.com/arkadijs/hubctl/cmd/hubctl/util.ref=$$REF \
+				-X github.com/arkadijs/hubctl/cmd/hubctl/util.commit=$$COMMIT \
+				-X github.com/arkadijs/hubctl/cmd/hubctl/util.buildAt=$$BUILD_AT" \
+				./cmd/hubctl; \
+			if [ -n "$$USE_UPX" ]; then apk add --no-cache upx >/dev/null && upx --best --lzma -q "$$OUT"; fi; \
+			chown "$$HOST_UID:$$HOST_GID" "$$OUT"'
+	@ls -l "$(MUSL_OUT)"
+.PHONY: build-musl
+
+# Local single-arch runner image from the musl binary: `make image` (needs Docker).
+# Multi-arch images are built and published by CI (.github/workflows/image.yaml).
+IMAGE          ?= ghcr.io/arkadijs/hubctl
+IMAGE_TAG      ?= dev
+EXTENSIONS_REF ?= main
+image: build-musl
+	docker build \
+		--build-arg TARGETARCH=$(GOARCH) \
+		--build-arg EXTENSIONS_REF=$(EXTENSIONS_REF) \
+		--build-arg VERSION=$(REF) \
+		--build-arg REVISION=$(COMMIT) \
+		-t $(IMAGE):$(IMAGE_TAG) .
+.PHONY: image
 
 fmt:
 	go fmt github.com/arkadijs/hubctl/...
