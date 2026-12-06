@@ -62,7 +62,7 @@ golangci-lint run ./...
 make build-musl            # GOARCH=arm64, UPX=1 optional
 ```
 
-CI (`.github/workflows/go.yaml`) runs tests + lint on ubuntu/macos and a `musl` job (amd64 + arm64) that builds, checks the binary is static, and smoke-tests it on Alpine and Debian. `release.yaml` attaches `hubctl-linux-<arch>-musl[-upx]` to the GoReleaser release.
+CI (`.github/workflows/go.yaml`) runs tests + lint on ubuntu/macos and a `musl` job (amd64 + arm64) that builds, checks the binary is static, and smoke-tests it on Alpine and Debian. `release.yaml` attaches `hubctl-linux-<arch>-musl[-upx]` to the GoReleaser release. The `Tests` workflow also runs on pushes that touch `Dockerfile` / `.dockerignore` (so an extensions pin bump rebuilds the images).
 
 ## Working Conventions
 - **Branching**: Work on `main` / base branch by default across `hubctl`, `hubctl-extensions`, and `hubctl.wiki` unless explicitly asked to create a branch.
@@ -71,7 +71,12 @@ CI (`.github/workflows/go.yaml`) runs tests + lint on ubuntu/macos and a `musl` 
 - **Keep Documents Current**: Update `FINDINGS.md` when uncovering subtleties or design trade-offs, and keep `PLAN.md` in sync as work progresses.
 
 ## Packaging notes
-`make build-musl` builds the static musl binary in Docker; `make image` builds `ghcr.io/arkadijs/hubctl` locally. Extensions are named `hubctl-*` (`hub-*` symlinks kept) and use `.hubctl/` as working dir. The image bundles `hubctl-extensions` pinned to a commit (`ARG EXTENSIONS_REF` in the `Dockerfile`; `hubctl extensions install --channel` accepts a branch, tag or commit hash). Advance the pin with `make bump-extensions` as part of a release (or whenever extensions change and the image should follow): the push to `main` builds the image in CI as the test; cut the tag only after it is green.
+`make build-musl` builds the static musl binary in Docker; `make image` builds `ghcr.io/arkadijs/hubctl` locally (`docker build --target toolbox .` builds the toolbox). Extensions are named `hubctl-*` (`hub-*` symlinks kept) and use `.hubctl/` as working dir.
+
+- **Two images, one `Dockerfile`:** stage `runner` (default; `ghcr.io/arkadijs/hubctl`) and stage `toolbox` (`ghcr.io/arkadijs/hubctl-toolbox`: runner + helm, terraform 1.5.x, Azure CLI, Google Cloud CLI, vim; no ENTRYPOINT so a Kubernetes pod can run `sleep infinity`). Tool versions are plain ARGs (`TERRAFORM_VERSION`, `AZURE_CLI_VERSION`, `GOOGLE_CLOUD_CLI_VERSION`), not tracked by Dependabot. `gsutil` is not shipped (it refuses Python 3.12); extensions and the `gcs` requirement use `gcloud storage`.
+- **CI (`.github/workflows/image.yaml`):** the runner image builds multi-arch under QEMU (~2 min). The toolbox builds natively per architecture (`toolbox (amd64)` on `ubuntu-latest`, `toolbox (arm64)` on `ubuntu-24.04-arm`, overridable with the repository variable `ARM64_RUNNER`), smoke-tests each, pushes by digest with SBOM + provenance, then `toolbox-merge` creates the multi-arch tags with `docker buildx imagetools create` and cosign-signs the index. Images are pushed only from `main` and version tags. Never point `ARM64_RUNNER` at a self-hosted runner for pull requests (the push-by-digest jobs already skip pushing on PRs, but PR code would still run there).
+- **Extensions pin:** the images bundle `hubctl-extensions` pinned to a commit (`ARG EXTENSIONS_REF` in the `Dockerfile`; `hubctl extensions install --channel` accepts a branch, tag or commit hash). Advance it with `make bump-extensions` as part of a release (or whenever extensions change and the images should follow); the push to `main` builds the images in CI as the test; cut the tag only after it is green.
+- **Toolbox default in extensions:** `HUBCTL_TOOLBOX_IMAGE` (old `HUB_TOOLBOX_IMAGE` still read), default `ghcr.io/arkadijs/hubctl-toolbox:edge` until a release exists; switch it to `:latest` when v2.1.0 is tagged.
 
 ## Compatibility quirks to preserve
 - State v2 (commit `3d842ce`) is unreadable by `hub` and older `hubctl`; never write v2 over a shared state without the migrate/`--force` paths and their `.v1.bak` + warning.

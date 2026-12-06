@@ -185,3 +185,13 @@ Approved user decisions (2026-12-05): Adopt `U1–U9` + `U11`, `E1–E3` (includ
 - [x] Upgrade guide: "What changed at a glance", v2 reader compatibility (verified against upstream code), S3 key section, `--cache` history, `yq` v4 requirement, `Docker-image` wiki page, stale image/URL references.
 - [ ] Wiki: add the exact `-c` + `-o/-l` error message to the upgrade guide once the lifecycle change lands.
 - [x] S3 key normalization: normalized keys, legacy-key read fallback with warning, migrate on write (write normalized, delete legacy, warn) (`aws/s3_key_test.go`).
+
+## Phase 9: Audit fixes, images, naming (2026-12-06/07)
+- [x] `state migrate --backup` never overwrites an existing `.v1.bak` (`state/migrate_backup_test.go`).
+- [x] Schema: parameter `description` allowed, unused output `lifecycle` dropped, `$id` renamed; `etcd` dropped from requirements; leftover "Hub CLI" wording fixed; `gcs` requirement checked with `gcloud` (gsutil dropped).
+- [x] `hubctl extensions install --channel <commit>` (`ext/install_test.go`); image pins `hubctl-extensions` by commit; `make bump-extensions`.
+- [x] Extensions: Bubble DNS removed (user-provided domain, local stack-name generator `dns/new-name`), terraform prefix sanitiser (`sed -E`), state buckets `<account>.hubctl` / `hubctl-<project>` with fallback to the legacy `superhub` buckets, `gcloud storage`, `HUBCTL_TOOLBOX_IMAGE`, default toolbox `ghcr.io/arkadijs/hubctl-toolbox`; `examples/` (SuperHub API demos) removed from hubctl.
+- [x] `hubctl-toolbox` image: `toolbox` stage, native per-arch CI build with digest merge, SBOM + provenance, explicit OCI labels; Tests also triggers on Dockerfile changes.
+- [ ] v2.1.0: bump the extensions pin, switch the toolbox default tag to `:latest` (extensions + wiki), release notes (point at the wiki Upgrading page), verify cosign signatures and pull-and-run both images.
+- [ ] Unverified: `extensions.include` in `hub.yaml`; gzip restore-params in `elaborate`; `--reset-parameters` help; Windows (not in CI); `TOOLBOX_*` env vars still lack the `HUBCTL_` prefix (rename with a fallback in a breaking release).
+- [ ] Optional: `type=semver,pattern={{major}}` image tag; Dependabot/renovate for the tool-version ARGs; scheduled workflow that opens a PR running `make bump-extensions`.
