@@ -16,7 +16,7 @@ ARG TARGETARCH
 # hubctl-extensions repository (URL or path) and branch or tag baked into the image
 ARG EXTENSIONS_REPO=https://github.com/arkadijs/hubctl-extensions.git
 # Pinned extensions commit (reproducible images). Advance with `make bump-extensions`.
-ARG EXTENSIONS_REF=db09557b0b8d1b90fc0001aadb83ca633b412912
+ARG EXTENSIONS_REF=d5d61b3e408a22a2f8ab57c6474ee9d7a75b350f
 ARG VERSION=dev
 ARG REVISION=unknown
 ARG SOURCE=https://github.com/arkadijs/hubctl
