@@ -177,7 +177,7 @@ func setupRequirement(requirement string, provider string,
 
 	case "aws", "azure", "arm", "gcp", "gcs",
 		"tiller", "external-dns", "cert-manager",
-		"helm", "terraform", "etcd", "vault", "ingress", "tls-ingress", "istio":
+		"helm", "terraform", "vault", "ingress", "tls-ingress", "istio":
 		wellKnown, err := checkRequire(requirement)
 		if wellKnown {
 			if err != nil {
@@ -207,7 +207,6 @@ var bins = map[string][]string{
 	"helm":       {"helm", "version"},
 	"terraform":  {"terraform", "version"},
 	"vault":      {"vault", "version"},
-	"etcd":       {"etcdctl", "--version"},
 }
 
 type BinVersion struct {
