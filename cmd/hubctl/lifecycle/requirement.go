@@ -201,7 +201,7 @@ var bins = map[string][]string{
 	"aws":        {"aws", "--version"},
 	"azure":      {"az", "version"},
 	"gcp":        {"gcloud", "version"},
-	"gcs":        {"gsutil", "version"},
+	"gcs":        {"gcloud", "version"}, // `gcloud storage`; gsutil is deprecated
 	"kubectl":    {"kubectl", "version", "--client", "--output=json"},
 	"kubernetes": {"kubectl", "version", "--client", "--output=json"},
 	"helm":       {"helm", "version"},
@@ -227,7 +227,6 @@ var binVersion = map[string]*BinVersion{
 	"aws":       {mustSemver("2.0.0"), regexp.MustCompile(`aws-cli/([\d.]+)`)},
 	"az":        {mustSemver("2.30.0"), regexp.MustCompile(`"azure-cli":\s*"([\d.]+)"`)},
 	"gcloud":    {mustSemver("246.0.0"), regexp.MustCompile(`Google Cloud SDK ([\d.]+)`)},
-	"gsutil":    {mustSemver("4.38"), regexp.MustCompile(`version: ([\d.]+)`)},
 	"vault":     {mustSemver("1.3.2"), regexp.MustCompile(`Vault v([\d.]+)`)},
 	"kubectl":   {mustSemver("1.18.15"), regexp.MustCompile(`(?:GitVersion|gitVersion)"?\s*:\s*"v([\d.]+)`)},
 	"helm":      {mustSemver("3.5.1"), regexp.MustCompile(`(?:SemVer|Version):"v([\d.]+)`)},

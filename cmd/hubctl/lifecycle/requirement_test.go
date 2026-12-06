@@ -18,7 +18,6 @@ var versionOutputTemplates = map[string]string{
 	"aws":    "aws-cli/%s Python/3.11.6 Linux/6.5",
 	"az":     "{\n  \"azure-cli\": \"%s\"\n}",
 	"gcloud": "Google Cloud SDK %s\nbq 2.0.98",
-	"gsutil": "gsutil version: %s",
 	"vault":  "Vault v%s (abcdef)",
 	"kubectl": `{
   "clientVersion": {
@@ -45,7 +44,6 @@ func TestCheckRequiresBinVersion(t *testing.T) {
 	assertBinarySemver(t, "aws", "2.0.0", "2.15.0", "1.29.0", "10.1.0")
 	assertBinarySemver(t, "az", "2.30.0", "2.55.0", "2.10.0", "10.1.0")
 	assertBinarySemver(t, "gcloud", "246.0.0", "450.0.0", "199.0.0", "1010.0.0")
-	assertBinarySemver(t, "gsutil", "4.38", "5.27", "4.9", "10.1")
 	assertBinarySemver(t, "vault", "1.3.2", "1.15.0", "1.2.0", "1.10.0")
 	assertBinarySemver(t, "kubectl", "1.18.15", "1.30.2", "1.17.0", "1.100.0")
 	assertBinarySemver(t, "helm", "3.5.1", "3.14.2", "3.4.0", "3.10.2")
