@@ -408,6 +408,19 @@ func fuzzyAttributeOutput(
 				candidates = append(candidates, comp)
 			}
 		}
+		// map iteration order is random; keep attribution deterministic: lifecycle order first, then name
+		orderPos := func(c string) int {
+			if i := util.Index(order, c); i >= 0 {
+				return i
+			}
+			return len(order)
+		}
+		sort.Slice(candidates, func(i, j int) bool {
+			if pi, pj := orderPos(candidates[i]), orderPos(candidates[j]); pi != pj {
+				return pi < pj
+			}
+			return candidates[i] < candidates[j]
+		})
 		if len(candidates) == 1 {
 			return candidates[0], "manifest-declared-output"
 		}

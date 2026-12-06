@@ -103,7 +103,7 @@ func TestEnsureNoLockFiles(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			EnsureNoLockFiles(tt.args.files)
+			_ = EnsureNoLockFiles(tt.args.files)
 		})
 	}
 }

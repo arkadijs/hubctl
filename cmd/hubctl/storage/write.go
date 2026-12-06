@@ -21,11 +21,16 @@ import (
 )
 
 func Write(data []byte, files *Files) (bool, []error) {
-	// write remote files encrypted
+	// When encryption is on (--encrypted=true, or if-key-set with a key configured):
+	// - remote files (s3/gs/az) of any kind are written encrypted;
+	// - local *state* files are written encrypted too (they hold secrets). Other local
+	//   artifacts (hub.yaml.elaborate, bundles) stay plain/gzip as external tools read them.
+	// Readers detect the marker and decrypt transparently, so legacy plain/gzip local
+	// files remain readable.
 	encrypt := false
 	if config.Encrypted {
 		for _, file := range files.Files {
-			if util.Contains(remoteStorageSchemes, file.Kind) {
+			if util.Contains(remoteStorageSchemes, file.Kind) || (file.Kind == "fs" && files.Kind == "state") {
 				encrypt = true
 				break
 			}
@@ -90,19 +95,23 @@ func Write(data []byte, files *Files) (bool, []error) {
 				errs = append(errs, err)
 				continue
 			}
-			wrote, err := out.Write(data)
+			localData := data
+			if encrypt && files.Kind == "state" {
+				localData = encryptedData
+			}
+			wrote, err := out.Write(localData)
 			err2 := out.Close()
-			if err != nil || wrote != len(data) || err2 != nil {
+			if err != nil || wrote != len(localData) || err2 != nil {
 				if err == nil && err2 != nil {
 					err = err2
 				}
 				err = fmt.Errorf("Unable to write `%s` %s file (wrote %d out of %d bytes): %s",
-					file.Path, files.Kind, wrote, len(data), util.Errors2(err))
+					file.Path, files.Kind, wrote, len(localData), util.Errors2(err))
 				errs = append(errs, err)
 			}
 		}
 
-		if nErrs == 0 {
+		if len(errs) == nErrs {
 			if config.Verbose {
 				log.Printf("Wrote %s `%s`", files.Kind, file.Path)
 			}

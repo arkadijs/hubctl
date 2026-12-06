@@ -174,7 +174,7 @@ func Check(paths []string, kind string) (*Files, []error) {
 	return &Files{Kind: kind, Files: filesChecked}, errs
 }
 
-func EnsureNoLockFiles(files *Files) {
+func EnsureNoLockFiles(files *Files) error {
 	locked := make([]string, 0)
 	for _, file := range files.Files {
 		if file.Locked {
@@ -182,9 +182,10 @@ func EnsureNoLockFiles(files *Files) {
 		}
 	}
 	if len(locked) > 0 {
-		log.Fatalf("Lock %s %s present - delete to proceed",
+		return fmt.Errorf("Lock %s %s present - delete to proceed",
 			util.Plural(len(locked), "file"), strings.Join(locked, ", "))
 	}
+	return nil
 }
 
 func chooseFile(files *Files) (*File, error) {
