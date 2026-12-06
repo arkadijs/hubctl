@@ -34,7 +34,7 @@ func watchInterrupt() context.Context {
 				interrupted()
 				if config.Verbose {
 					_, _ = log.Writer().Write([]byte("\n"))
-					log.Printf("%s, Hub CLI exiting... Send ^C again to force exit", sig.String())
+					log.Printf("%s, hubctl exiting... Send ^C again to force exit", sig.String())
 				}
 
 			case <-unwatch:

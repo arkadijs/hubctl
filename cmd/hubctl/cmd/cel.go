@@ -28,10 +28,10 @@ https://github.com/google/cel-spec/blob/master/doc/langdef.md
 
 Set -d / --debug to print CEL internals.
 
-$ hub cel '{"aws": "gp2", "gcp": "pd-ssd"}[cloud.kind]' cloud.kind=gcp
+$ hubctl cel '{"aws": "gp2", "gcp": "pd-ssd"}[cloud.kind]' cloud.kind=gcp
 pd-ssd
 
-$ hub cel -y '#{3 - int({"prime": "7"}[prime])}-${q}' prime=prime,q=x
+$ hubctl cel -y '#{3 - int({"prime": "7"}[prime])}-${q}' prime=prime,q=x
 -4-x
 `,
 	RunE: func(cmd *cobra.Command, args []string) error {
