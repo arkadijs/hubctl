@@ -71,7 +71,7 @@ CI (`.github/workflows/go.yaml`) runs tests + lint on ubuntu/macos and a `musl` 
 - **Keep Documents Current**: Update `FINDINGS.md` when uncovering subtleties or design trade-offs, and keep `PLAN.md` in sync as work progresses.
 
 ## Packaging notes
-`make build-musl` builds the static musl binary in Docker; `make image` builds `ghcr.io/arkadijs/hubctl` locally. Extensions are named `hubctl-*` (`hub-*` symlinks kept) and use `.hubctl/` as working dir.
+`make build-musl` builds the static musl binary in Docker; `make image` builds `ghcr.io/arkadijs/hubctl` locally. Extensions are named `hubctl-*` (`hub-*` symlinks kept) and use `.hubctl/` as working dir. The image bundles `hubctl-extensions` pinned to a commit (`ARG EXTENSIONS_REF` in the `Dockerfile`; `hubctl extensions install --channel` accepts a branch, tag or commit hash). Advance the pin with `make bump-extensions` as part of a release (or whenever extensions change and the image should follow): the push to `main` builds the image in CI as the test; cut the tag only after it is green.
 
 ## Compatibility quirks to preserve
 - State v2 (commit `3d842ce`) is unreadable by `hub` and older `hubctl`; never write v2 over a shared state without the migrate/`--force` paths and their `.v1.bak` + warning.

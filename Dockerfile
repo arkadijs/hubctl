@@ -9,7 +9,8 @@ FROM alpine:3.20
 ARG TARGETARCH
 # hubctl-extensions repository (URL or path) and branch or tag baked into the image
 ARG EXTENSIONS_REPO=https://github.com/arkadijs/hubctl-extensions.git
-ARG EXTENSIONS_REF=main
+# Pinned extensions commit (reproducible images). Advance with `make bump-extensions`.
+ARG EXTENSIONS_REF=ef6b26b1383f14577ba10c6616cc63b8811cbb9b
 ARG VERSION=dev
 ARG REVISION=unknown
 ARG SOURCE=https://github.com/arkadijs/hubctl

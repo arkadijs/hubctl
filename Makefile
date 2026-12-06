@@ -68,15 +68,26 @@ build-musl:
 # Multi-arch images are built and published by CI (.github/workflows/image.yaml).
 IMAGE          ?= ghcr.io/arkadijs/hubctl
 IMAGE_TAG      ?= dev
-EXTENSIONS_REF ?= main
+# The image bundles hubctl-extensions pinned to a commit (ARG EXTENSIONS_REF in the Dockerfile).
+# Override for a one-off build: `make image EXTENSIONS_REF=main`.
+EXTENSIONS_REF ?=
 image: build-musl
 	docker build \
 		--build-arg TARGETARCH=$(GOARCH) \
-		--build-arg EXTENSIONS_REF=$(EXTENSIONS_REF) \
+		$(if $(EXTENSIONS_REF),--build-arg EXTENSIONS_REF=$(EXTENSIONS_REF)) \
 		--build-arg VERSION=$(REF) \
 		--build-arg REVISION=$(COMMIT) \
 		-t $(IMAGE):$(IMAGE_TAG) .
 .PHONY: image
+
+# Advance the pinned extensions commit to the tip of hubctl-extensions `main`.
+# Then run `make image` (or push and let CI build it) to test before committing the new pin.
+bump-extensions:
+	@sha=$$(git ls-remote https://github.com/arkadijs/hubctl-extensions.git refs/heads/main | cut -f1); \
+		test -n "$$sha" || { echo "cannot resolve extensions main" >&2; exit 1; }; \
+		sed -i.bak "s/^ARG EXTENSIONS_REF=.*/ARG EXTENSIONS_REF=$$sha/" Dockerfile && rm -f Dockerfile.bak; \
+		echo "Dockerfile pinned to extensions $$sha"
+.PHONY: bump-extensions
 
 fmt:
 	go fmt github.com/arkadijs/hubctl/...

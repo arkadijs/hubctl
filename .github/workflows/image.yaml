@@ -64,7 +64,6 @@ jobs:
           push: false
           tags: hubctl:ci
           build-args: |
-            EXTENSIONS_REF=main
             REVISION=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -107,7 +106,6 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            EXTENSIONS_REF=main
             VERSION=${{ steps.meta.outputs.version }}
             REVISION=${{ github.sha }}
           sbom: true
