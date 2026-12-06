@@ -70,9 +70,7 @@ CI (`.github/workflows/go.yaml`) runs tests + lint on ubuntu/macos and a `musl` 
 - **Integration-First Testing**: Prefer realistic, hermetic integration tests exercising real YAML manifests, scripted components (`deploy` / `undeploy` / `backup`), compressed & encrypted state files, partial redeployments (`-c`, `-o`, `-l`), state v1->v2 migration, and `hubctl state` mutations.
 - **Keep Documents Current**: Update `FINDINGS.md` when uncovering subtleties or design trade-offs, and keep `PLAN.md` in sync as work progresses.
 
-## Resource rules for builds and sub-agents
-Run compiles/tests single-threaded and at low priority (shared ARM board):
-`nice -n 10 env GOMAXPROCS=1 GOFLAGS="-p=1 -gcflags=all=-c=1" go test -race -parallel 1 ./cmd/...` — one build at a time, also for sub-agents.
+## Packaging notes
 `make build-musl` builds the static musl binary in Docker; `make image` builds `ghcr.io/arkadijs/hubctl` locally. Extensions are named `hubctl-*` (`hub-*` symlinks kept) and use `.hubctl/` as working dir.
 
 ## Compatibility quirks to preserve
