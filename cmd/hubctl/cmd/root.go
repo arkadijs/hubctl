@@ -8,6 +8,8 @@ package cmd
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -31,13 +33,17 @@ var RootCmd = &cobra.Command{
 - template and stack creation, stack deploy / undeploy / backup lifecycle;
 - stack and component parameters, output variables, and status`,
 	SilenceUsage: true,
+	// errors are printed by Execute, which also maps util.ExitError to the process exit code
+	SilenceErrors: true,
 
-	PersistentPreRun: func(cmd *cobra.Command, args []string) {
-		config.Update()
+	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+		if err := config.Update(); err != nil {
+			return err
+		}
 		if config.Debug {
 			log.Printf("Hub CTL %s %s\n", util.Version(), runtime.Version())
 		}
-		maybeMeterCommand(cmd)
+		return nil
 	},
 
 	PersistentPostRun: func(cmd *cobra.Command, args []string) {
@@ -45,11 +51,29 @@ var RootCmd = &cobra.Command{
 	},
 }
 
+// Execute runs the command tree. It is the only place that terminates the process: errors bubble
+// up from the commands, pending state writes are flushed (util.Done) and only then the error is
+// printed and the process exits (1, or util.ExitError.Code, for example 130 on ^C).
 func Execute() {
-	ctx := context.WithValue(context.Background(), contextKey, &CmdContext{})
-	if err := RootCmd.ExecuteContext(ctx); err != nil {
-		os.Exit(1)
+	os.Exit(execute(context.Background()))
+}
+
+func execute(ctx context.Context) int {
+	err := RootCmd.ExecuteContext(ctx)
+	util.Done() // idempotent; makes sure no pending state write is lost on error paths
+	if err == nil {
+		return 0
 	}
+	code := 1
+	var exit *util.ExitError
+	if errors.As(err, &exit) {
+		code = exit.Code
+		if exit.Err == nil {
+			return code
+		}
+	}
+	fmt.Fprintln(os.Stderr, "Error:", err)
+	return code
 }
 
 //lint:ignore U1000 Used by cmd commands to read config parameters from config file
@@ -61,7 +85,6 @@ func init() {
 	cobra.OnInitialize(initConfig)
 
 	RootCmd.PersistentFlags().StringVar(&config.ConfigFile, "config", "", "Config file (default is $HOME/.hubctl-config.{yaml,json} or $HOME/.hub-config.{yaml,json})")
-	RootCmd.PersistentFlags().StringVar(&config.CacheFile, "cache", "", "API cache file (default is $HOME/.hubctl-cache.yaml or $HOME/.hub-cache.yaml)")
 
 	RootCmd.PersistentFlags().StringVar(&config.AwsProfile, "aws_profile", "", "AWS ~/.aws/credentials profile, AWS_PROFILE")
 	awsRegion := firstEnv(envVarNameHubctlAwsRegion, envVarNameAwsRegion, "AWS_DEFAULT_REGION")
@@ -73,13 +96,13 @@ func init() {
 	RootCmd.PersistentFlags().StringVar(&config.AzureCredentialsFile, "azure_credentials_file", "", "Path to Azure Service Principal auth JSON file, AZURE_AUTH_LOCATION, see https://docs.microsoft.com/en-us/go/azure/azure-sdk-go-authorization")
 
 	RootCmd.PersistentFlags().BoolVarP(&config.Verbose, "verbose", "v", true, "Verbose mode")
-	RootCmd.PersistentFlags().BoolVarP(&config.Debug, "debug", "d", false, "Print debug info. Or set HUB_DEBUG=1")
-	RootCmd.PersistentFlags().BoolVar(&config.Trace, "trace", false, "Print detailed trace info. Or set HUB_TRACE=1")
+	RootCmd.PersistentFlags().BoolVarP(&config.Debug, "debug", "d", false, "Print debug info. Or set HUBCTL_DEBUG=1 (or HUB_DEBUG=1)")
+	RootCmd.PersistentFlags().BoolVar(&config.Trace, "trace", false, "Print detailed trace info. Or set HUBCTL_TRACE=1 (or HUB_TRACE=1)")
 	RootCmd.PersistentFlags().StringVar(&config.LogDestination, "log-destination", "stderr", "stderr or stdout")
-	RootCmd.PersistentFlags().StringVar(&config.TtyMode, "tty", "autodetect", "Terminal mode for colors, etc. true / false. Or set HUB_TTY")
+	RootCmd.PersistentFlags().StringVar(&config.TtyMode, "tty", "autodetect", "Terminal mode for colors, etc. true / false. Or set HUBCTL_TTY (or HUB_TTY)")
 
 	RootCmd.PersistentFlags().BoolVar(&config.AggWarnings, "all-warnings", true, "Repeat all warnings before [successful] exit")
-	RootCmd.PersistentFlags().BoolVarP(&config.Force, "force", "f", false, "Force operation despite of errors. Or set HUB_FORCE=1")
+	RootCmd.PersistentFlags().BoolVarP(&config.Force, "force", "f", false, "Force operation despite of errors. Or set HUBCTL_FORCE=1 (or HUB_FORCE=1)")
 
 	RootCmd.PersistentFlags().BoolVar(&config.Compressed, "compressed", true, "Write gzip compressed files")
 	RootCmd.PersistentFlags().StringVar(&config.EncryptionMode, "encrypted", "if-key-set",
@@ -111,18 +134,6 @@ func initConfig() {
 		}
 		viper.SetConfigName(configName)
 	}
-	if config.CacheFile == "" && err == nil {
-		hubctlCache := filepath.Join(home, ".hubctl-cache.yaml")
-		legacyCache := filepath.Join(home, ".hub-cache.yaml")
-		if _, statErr := os.Stat(hubctlCache); statErr == nil {
-			config.CacheFile = hubctlCache
-		} else if _, statErr := os.Stat(legacyCache); statErr == nil {
-			config.CacheFile = legacyCache
-		} else {
-			config.CacheFile = hubctlCache
-		}
-	}
-
 	viper.SetEnvPrefix("hub")
 	viper.SetEnvKeyReplacer(strings.NewReplacer("-", "_", ".", "_"))
 	viper.AutomaticEnv()

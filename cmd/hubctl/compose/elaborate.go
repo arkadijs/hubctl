@@ -9,7 +9,6 @@ package compose
 import (
 	"bytes"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -36,8 +35,7 @@ var defaultLifecycleVerbs = []string{"deploy", "undeploy"}
 
 func Elaborate(manifestFilename string,
 	parametersFilenames []string, environmentOverrides, explicitProvides string,
-	stateManifests []string, useStateStackParameters bool, elaborateManifests []string, componentsBaseDir string,
-	pipe io.WriteCloser) {
+	stateManifests []string, useStateStackParameters bool, elaborateManifests []string, componentsBaseDir string) error {
 
 	if config.Verbose {
 		parametersFrom := ""
@@ -58,22 +56,15 @@ func Elaborate(manifestFilename string,
 
 	environment, err := util.ParseKvList(environmentOverrides)
 	if err != nil {
-		log.Fatalf("Unable to parse environment settings `%s`: %v", environmentOverrides, err)
-	}
-
-	wellKnown, err := manifest.GetWellKnownParametersManifest()
-	if err != nil {
-		log.Printf("No well-known parameters loaded: %v", err)
-		wellKnown = &manifest.WellKnownParametersManifest{}
-	}
-	wellKnownKV := make(map[string]manifest.Parameter)
-	for _, known := range wellKnown.Parameters {
-		wellKnownKV[known.Name] = known
+		return fmt.Errorf("Unable to parse environment settings `%s`: %v", environmentOverrides, err)
 	}
 
 	var st *state.StateManifest
 	if len(stateManifests) > 0 {
-		st = state.MustParseStateFiles(stateManifests)
+		st, err = state.ParseStateFiles(stateManifests)
+		if err != nil {
+			return err
+		}
 	}
 
 	extraKubernetesParams := func(elaborated manifest.Manifest) []manifest.Parameter {
@@ -92,19 +83,18 @@ func Elaborate(manifestFilename string,
 		return nil
 	}
 
-	stackManifest, componentsManifests := elaborate(manifestFilename, parametersFilenames, environment,
-		wellKnownKV, componentsBaseDir, []string{}, 0, extraKubernetesParams)
-
-	if pipe != nil {
-		metricTags := fmt.Sprintf("stack:%s", stackManifest.Meta.Name)
-		_, _ = pipe.Write([]byte(metricTags))
-		pipe.Close()
+	stackManifest, componentsManifests, err := elaborate(manifestFilename, parametersFilenames, environment,
+		componentsBaseDir, []string{}, 0, extraKubernetesParams)
+	if err != nil {
+		return err
 	}
 
 	isApplication := stackManifest.Kind == "application"
 
 	if isApplication {
-		checkApplicationNameClash(stackManifest)
+		if err := checkApplicationNameClash(stackManifest); err != nil {
+			return err
+		}
 	}
 
 	platformProvides := util.SplitPaths(explicitProvides)
@@ -141,26 +131,32 @@ func Elaborate(manifestFilename string,
 		guessAndMarkSecrets(componentsManifests[i].Outputs)
 	}
 
-	err = writeStackManifest(elaborateManifests, stackManifest, componentsManifests)
-	if err != nil {
-		log.Fatalf("Unable to write: %v", err)
+	if err := writeStackManifest(elaborateManifests, stackManifest, componentsManifests); err != nil {
+		return fmt.Errorf("Unable to write: %v", err)
 	}
+	return nil
 }
 
 func elaborate(manifestFilename string, parametersFilenames []string, overrides map[string]string,
-	wellKnown map[string]manifest.Parameter, componentsBaseDir string,
+	componentsBaseDir string,
 	excludedComponents []string, depth int,
-	maybeExtraParameters func(manifest.Manifest) []manifest.Parameter) (*manifest.Manifest, []manifest.Manifest) {
+	maybeExtraParameters func(manifest.Manifest) []manifest.Parameter) (*manifest.Manifest, []manifest.Manifest, error) {
 
-	stackManifest := parseManifest(manifestFilename)
+	stackManifest, err := parseManifest(manifestFilename)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	order, err := manifest.GenerateLifecycleOrder(stackManifest)
 	if err != nil {
-		log.Fatal(err)
+		return nil, nil, err
 	}
 	stackManifest.Lifecycle.Order = order
 
-	parametersManifests, parametersFilenamesRead := parseParameters(parametersFilenames)
+	parametersManifests, parametersFilenamesRead, err := parseParameters(parametersFilenames)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	stackBaseDir := util.StripDotDirs(filepath.Dir(manifestFilename))
 	componentsBaseDirCurrent := componentsBaseDir
@@ -174,29 +170,48 @@ func elaborate(manifestFilename string, parametersFilenames []string, overrides 
 	componentsManifests, err := manifest.ParseComponentsManifestsWithExclusion(stackManifest.Components, excludedComponents,
 		stackBaseDir, componentsBaseDirCurrent)
 	if err != nil {
-		log.Fatalf("Unable to load component manifest referred from `%s`: %v", manifestFilename, err)
+		return nil, nil, fmt.Errorf("Unable to load component manifest referred from `%s`: %v", manifestFilename, err)
 	}
 
-	checkComponentsNames(stackManifest.Components)
-	checkLifecycle(stackManifest.Components, stackManifest.Lifecycle)
+	if err := checkComponentsNames(stackManifest.Components); err != nil {
+		return nil, nil, err
+	}
+	if err := checkLifecycle(stackManifest.Components, stackManifest.Lifecycle); err != nil {
+		return nil, nil, err
+	}
 
 	isApplication := stackManifest.Kind == "application"
 
 	fromStack := stackManifest.Meta.FromStack != ""
 	fromStackName := ""
+	fromStackDeclaredDir := "" // relative to the directory of this manifest (or absolute)
 	fromStackManifest := &manifest.Manifest{}
 	var fromStackComponentsManifests []manifest.Manifest
 
 	if fromStack {
 		if isApplication {
-			log.Fatalf("Application manifest %s cannot use `fromStack`", manifestFilename)
+			return nil, nil, fmt.Errorf("Application manifest %s cannot use `fromStack`", manifestFilename)
 		}
 		fromStackName = filepath.Base(stackManifest.Meta.FromStack)
-		fromStackFilename := filepath.Join(stackManifest.Meta.FromStack, "hub.yaml")
-		fromStackParams := scanParamsFiles(stackManifest.Meta.FromStack)
-		fromStackExcludedComponents := append(excludedComponents, manifest.ComponentsNamesFromRefs(stackManifest.Components)...)
-		fromStackManifest, fromStackComponentsManifests = elaborate(fromStackFilename, fromStackParams, overrides,
-			wellKnown, componentsBaseDir, fromStackExcludedComponents, depth+1, nil)
+		fromStackDir, declaredDir, legacy := manifest.ResolveFromStackDir(manifestFilename, stackManifest.Meta.FromStack)
+		fromStackDeclaredDir = declaredDir
+		if legacy {
+			util.WarnOnce("`fromStack: %s` in %s is resolved relative to the current directory; "+
+				"this is deprecated - paths are relative to the manifest directory (%s)",
+				stackManifest.Meta.FromStack, manifestFilename, filepath.Dir(manifestFilename))
+		}
+		fromStackFilename := filepath.Join(fromStackDir, "hub.yaml")
+		fromStackParams, err := scanParamsFiles(fromStackDir)
+		if err != nil {
+			return nil, nil, err
+		}
+		fromStackExcludedComponents := append(append([]string{}, excludedComponents...),
+			manifest.ComponentsNamesFromRefs(stackManifest.Components)...)
+		fromStackManifest, fromStackComponentsManifests, err = elaborate(fromStackFilename, fromStackParams, overrides,
+			componentsBaseDir, fromStackExcludedComponents, depth+1, nil)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 
 	if config.Verbose {
@@ -228,14 +243,17 @@ func elaborate(manifestFilename string, parametersFilenames []string, overrides 
 	elaborated.Meta.FromStack = ""
 	if fromStack {
 		elaborated.Meta.Annotations = mergeAnnotations(fromStackManifest.Meta.Annotations, stackManifest.Meta.Annotations)
-		parentBaseDir := stackManifest.Meta.FromStack
+		parentBaseDir := fromStackDeclaredDir
 		parentComponentsBaseDir := componentsBaseDir
 		if parentComponentsBaseDir == "" {
 			parentComponentsBaseDir = parentBaseDir
 		}
 		elaborated.Components = mergeComponentsRefs(parentBaseDir, parentComponentsBaseDir,
 			fromStackManifest.Components, stackManifest.Components)
-		elaborated.Lifecycle = mergeLifecycle(fromStackManifest.Lifecycle, stackManifest.Lifecycle)
+		elaborated.Lifecycle, err = mergeLifecycle(fromStackManifest.Lifecycle, stackManifest.Lifecycle)
+		if err != nil {
+			return nil, nil, err
+		}
 		elaborated.Outputs = mergeOutputs(fromStackManifest.Outputs, stackManifest.Outputs)
 		componentsManifests = mergeComponentsManifests(fromStackComponentsManifests, componentsManifests)
 		elaborated.Platform.Provides = util.MergeUnique(fromStackManifest.Platform.Provides, stackManifest.Platform.Provides)
@@ -265,16 +283,19 @@ func elaborate(manifestFilename string, parametersFilenames []string, overrides 
 		}
 	}
 	parameters = append(parameters, manifestsParameters...)
-	elaborated.Parameters = mergeParameters(parameters, overrides, wellKnown,
+	elaborated.Parameters, err = mergeParameters(parameters, overrides,
 		manifest.ComponentsNamesFromRefs(elaborated.Components), nComponents, isApplication)
+	if err != nil {
+		return nil, nil, err
+	}
 
-	return &elaborated, componentsManifests
+	return &elaborated, componentsManifests, nil
 }
 
-func parseManifest(manifestFilename string) *manifest.Manifest {
+func parseManifest(manifestFilename string) (*manifest.Manifest, error) {
 	stackManifest, rest, _, err := manifest.ParseManifest([]string{manifestFilename})
 	if err != nil {
-		log.Fatalf("Unable to elaborate %s: %v", manifestFilename, err)
+		return nil, fmt.Errorf("Unable to elaborate %s: %v", manifestFilename, err)
 	}
 	if len(rest) > 0 {
 		util.Warn("Manifest %s contains multiple YAML documents - using first document only", manifestFilename)
@@ -283,25 +304,25 @@ func parseManifest(manifestFilename string) *manifest.Manifest {
 	if !util.Contains(allowedKinds, stackManifest.Kind) {
 		util.Warn("Manifest `kind` must be one of %v, found `%s`", allowedKinds, stackManifest.Kind)
 	}
-	return stackManifest
+	return stackManifest, nil
 }
 
-func parseParameters(parametersFilenames []string) ([]*manifest.ParametersManifest, []string) {
+func parseParameters(parametersFilenames []string) ([]*manifest.ParametersManifest, []string, error) {
 	parametersManifests := make([]*manifest.ParametersManifest, 0, len(parametersFilenames))
 	parametersFilenamesRead := make([]string, 0, len(parametersFilenames))
 	for _, parametersFilename := range parametersFilenames {
 		parametersManifest, parametersFilenameRead, err := manifest.ParseParametersManifest(
 			util.SplitPaths(parametersFilename))
 		if err != nil {
-			log.Fatalf("Unable to load parameters %s: %v", parametersFilename, err)
+			return nil, nil, fmt.Errorf("Unable to load parameters %s: %v", parametersFilename, err)
 		}
 		parametersManifests = append(parametersManifests, parametersManifest)
 		parametersFilenamesRead = append(parametersFilenamesRead, parametersFilenameRead)
 	}
-	return parametersManifests, parametersFilenamesRead
+	return parametersManifests, parametersFilenamesRead, nil
 }
 
-func scanParamsFiles(baseDir string) []string {
+func scanParamsFiles(baseDir string) ([]string, error) {
 	params := []string{"params.yaml"}
 	env := os.Getenv("ENV")
 	if env != "" {
@@ -313,13 +334,13 @@ func scanParamsFiles(baseDir string) []string {
 		_, err := os.Stat(path)
 		if err != nil {
 			if !util.NoSuchFile(err) {
-				log.Fatalf("Unable to stat `%s`: %v", path, err)
+				return nil, fmt.Errorf("Unable to stat `%s`: %v", path, err)
 			}
 		} else {
 			exists = append(exists, path)
 		}
 	}
-	return exists
+	return exists, nil
 }
 
 func nameWithoutVersion(name string) string {
@@ -329,26 +350,28 @@ func nameWithoutVersion(name string) string {
 	return name
 }
 
-func checkApplicationNameClash(manifest *manifest.Manifest) {
+func checkApplicationNameClash(manifest *manifest.Manifest) error {
 	name := nameWithoutVersion(manifest.Meta.Name)
 	if util.Contains(manifest.Lifecycle.Order, name) {
-		log.Fatalf("Application name `%s` cannot clash with component name", name)
+		return fmt.Errorf("Application name `%s` cannot clash with component name", name)
 	}
+	return nil
 }
 
-func checkComponentsNames(componentsManifests []manifest.ComponentRef) {
+func checkComponentsNames(componentsManifests []manifest.ComponentRef) error {
 	components := make(map[string]bool)
 	for _, component := range componentsManifests {
 		name := manifest.ComponentQualifiedNameFromRef(&component)
 		_, exist := components[name]
 		if exist {
-			log.Fatalf("Duplicate component name `%s` ", name)
+			return fmt.Errorf("Duplicate component name `%s`", name)
 		}
 		components[name] = true
 	}
+	return nil
 }
 
-func checkLifecycle(components []manifest.ComponentRef, lifecycle manifest.Lifecycle) {
+func checkLifecycle(components []manifest.ComponentRef, lifecycle manifest.Lifecycle) error {
 	refs := manifest.ComponentsNamesFromRefs(components)
 	sorted := make([]string, len(refs))
 	copy(sorted, refs)
@@ -361,10 +384,11 @@ func checkLifecycle(components []manifest.ComponentRef, lifecycle manifest.Lifec
 		if len(lifecycle.Order) > 0 {
 			lifecycleOrder = strings.Join(lifecycle.Order, ", ")
 		}
-		log.Fatalf("Components: %s;\n\tdoes not match deployment order: %s",
+		return fmt.Errorf("Components: %s;\n\tdoes not match deployment order: %s",
 			strings.Join(refs, ", "), lifecycleOrder)
 	}
 	// not checking Mandatory and Optional as they could contain components from parent stack
+	return nil
 }
 
 func checkParameters(parametersAssorti [][]manifest.Parameter) {
@@ -659,15 +683,13 @@ func mergeAnnotations(parent, child map[string]string) map[string]string {
 
 func mergeParameters(parametersAssorti [][]manifest.Parameter,
 	overrides map[string]string,
-	wellKnown map[string]manifest.Parameter,
 	allComponentsNames []string, nComponents int,
-	isApplication bool) []manifest.Parameter {
+	isApplication bool) ([]manifest.Parameter, error) {
 
 	kv := make(map[string]manifest.Parameter)
 	for docIndex, parameters := range parametersAssorti {
 		isComponentManifest := docIndex < nComponents
 		for _, parameter := range parameters {
-			parameter = enrichParameter(parameter, wellKnown)
 			parameter = updateKindIfFrom(parameter, isComponentManifest)
 
 			if isComponentManifest {
@@ -727,7 +749,11 @@ func mergeParameters(parametersAssorti [][]manifest.Parameter,
 									qName, currValue, parameter.QName(), newValue)
 							}
 						}
-						kv[qName] = mergeParameter(p, parameter, overrides, false)
+						merged, err := mergeParameter(p, parameter, overrides)
+						if err != nil {
+							return nil, err
+						}
+						kv[qName] = merged
 					}
 				}
 			} else {
@@ -736,13 +762,17 @@ func mergeParameters(parametersAssorti [][]manifest.Parameter,
 				if !exist {
 					kv[qName] = parameter
 				} else {
-					kv[qName] = mergeParameter(p, parameter, overrides, false)
+					merged, err := mergeParameter(p, parameter, overrides)
+					if err != nil {
+						return nil, err
+					}
+					kv[qName] = merged
 				}
 			}
 		}
 	}
 
-	return sortedParameters(kv)
+	return sortedParameters(kv), nil
 }
 
 func updateKindIfFrom(parameter manifest.Parameter, warning bool) manifest.Parameter {
@@ -767,14 +797,6 @@ func updateKindIfFrom(parameter manifest.Parameter, warning bool) manifest.Param
 	return parameter
 }
 
-func enrichParameter(parameter manifest.Parameter, wellKnownKV map[string]manifest.Parameter) manifest.Parameter {
-	wellKnown, exist := wellKnownKV[parameter.Name]
-	if !exist {
-		return parameter
-	}
-	return mergeParameter(wellKnown, parameter, nil, true)
-}
-
 func sortedParameters(kv map[string]manifest.Parameter) []manifest.Parameter {
 	names := make([]string, 0, len(kv))
 	for name := range kv {
@@ -788,18 +810,22 @@ func sortedParameters(kv map[string]manifest.Parameter) []manifest.Parameter {
 	return out
 }
 
-func mergeParameter(base, over manifest.Parameter, overrides map[string]string,
-	enrichment bool) manifest.Parameter {
+func mergeParameter(base, over manifest.Parameter, overrides map[string]string) (manifest.Parameter, error) {
 
 	if base.Name != over.Name {
-		log.Fatalf("Unable to merge parameters: `name` doesn't match\n%+v\n%+v", base, over)
+		return over, fmt.Errorf("Unable to merge parameters: `name` doesn't match\n%+v\n%+v", base, over)
 	}
+	return mergeParameterChecked(base, over, overrides), nil
+}
+
+func mergeParameterChecked(base, over manifest.Parameter, overrides map[string]string) manifest.Parameter {
+
 	// if !(base.Kind == over.Kind || (base.Kind == "tech" && over.Kind == "") || (base.Kind == "" && over.Kind == "tech")) {
 	//	log.Fatalf("Unable to merge parameters: `kind` didn't match:\n\tfrom: %+v\n\tinto: %+v", base, over)
 	// }
 	kind := base.Kind
 	if over.Kind != "" {
-		if kind == "" || (kind == "tech" && over.Kind == "user") || enrichment {
+		if kind == "" || (kind == "tech" && over.Kind == "user") {
 			kind = over.Kind
 		}
 	}
@@ -1007,20 +1033,24 @@ func mergeProvides(parentStackName string, parentProvides []string,
 	return keys
 }
 
-func mergeLifecycle(parent, child manifest.Lifecycle) manifest.Lifecycle {
+func mergeLifecycle(parent, child manifest.Lifecycle) (manifest.Lifecycle, error) {
+	order, err := mergeOrder(parent.Order, child.Order)
+	if err != nil {
+		return manifest.Lifecycle{}, err
+	}
 	return manifest.Lifecycle{
 		Bare:            util.Value(parent.Bare, child.Bare),
-		Order:           mergeOrder(parent.Order, child.Order),
+		Order:           order,
 		ReadyConditions: mergeReadyCondition(parent.ReadyConditions, child.ReadyConditions),
 		Verbs:           util.MergeUnique(parent.Verbs, child.Verbs),
 		Mandatory:       util.MergeUnique(parent.Mandatory, child.Mandatory),
 		Optional:        util.MergeUnique(parent.Optional, child.Optional),
 		Requires:        mergeRequiresTuning(parent.Requires, child.Requires),
 		// Options:
-	}
+	}, nil
 }
 
-func mergeOrder(parent, child []string) []string {
+func mergeOrder(parent, child []string) ([]string, error) {
 	overridesFromChild := make([]int, 0, len(child))
 	overridesToParent := make([]int, 0, len(child))
 	prevOverridesToParent := 0
@@ -1028,7 +1058,7 @@ func mergeOrder(parent, child []string) []string {
 		for j, exist := range parent {
 			if component == exist {
 				if j < prevOverridesToParent {
-					log.Fatalf("Component `%s` must come after `%s` in child stack `lifecycle.order` - as defined by parent stack (fromStack)",
+					return nil, fmt.Errorf("Component `%s` must come after `%s` in child stack `lifecycle.order` - as defined by parent stack (fromStack)",
 						parent[prevOverridesToParent], component)
 				}
 				prevOverridesToParent = j
@@ -1048,7 +1078,7 @@ func mergeOrder(parent, child []string) []string {
 	if len(overridesFromChild) == 0 {
 		order = append(order, parent...)
 		order = append(order, child...)
-		return order
+		return order, nil
 	}
 
 	relative := func(indices []int) {
@@ -1101,7 +1131,7 @@ func mergeOrder(parent, child []string) []string {
 		order = append(order, childBlocks[i]...)
 	}
 
-	return order
+	return order, nil
 }
 
 func mergeReadyCondition(parent, child []manifest.ReadyCondition) []manifest.ReadyCondition {
@@ -1159,7 +1189,7 @@ func mergeRequiresTuning(parent, child manifest.RequiresTuning) manifest.Require
 				}
 			} else { // :component
 				// skip all older specs for `component`
-				eraseComponent = append(eraseComponent, req[i:])
+				eraseComponent = append(eraseComponent, req[i+1:])
 				skip = true
 			}
 		}
@@ -1253,7 +1283,7 @@ func mergeComponentsManifests(parent, child []manifest.Manifest) []manifest.Mani
 func writeStackManifest(elaborateManifests []string, stackManifest *manifest.Manifest, componentsManifest []manifest.Manifest) error {
 	elaborateFiles, errs := storage.Check(elaborateManifests, "elaborate")
 	if len(errs) > 0 {
-		log.Fatalf("Unable to check elaborate files: %v", util.Errors2(errs...))
+		return fmt.Errorf("Unable to check elaborate files: %v", util.Errors2(errs...))
 	}
 
 	var yamlBytes bytes.Buffer
@@ -1284,7 +1314,7 @@ func writeStackManifest(elaborateManifests []string, stackManifest *manifest.Man
 
 	_, errs = storage.Write(yamlBytes.Bytes(), elaborateFiles)
 	if len(errs) > 0 {
-		log.Fatalf("Unable to write elaborate: %s", util.Errors2(errs...))
+		return fmt.Errorf("Unable to write elaborate: %s", util.Errors2(errs...))
 	}
 
 	return nil

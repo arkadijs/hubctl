@@ -7,29 +7,24 @@
 package lifecycle
 
 type Request struct {
-	Verb                       string
-	DryRun                     bool
-	ManifestFilenames          []string
-	StateFilenames             []string
-	LoadFinalState             bool
-	MigrateState               bool
-	PruneStateParameters       bool
-	ResetStateParameters       []string
-	EnabledClouds              []string
-	Component                  string   // invoke
-	Components                 []string // deploy & undeploy, backup (supports a...b ranges)
-	OffsetComponent            string   // deploy & undeploy
-	LimitComponent             string   // deploy & undeploy
-	GuessComponent             bool     // undeploy
-	OsEnvironmentMode          string
-	EnvironmentOverrides       string
-	ComponentsBaseDir          string
-	GitOutputs                 bool
-	GitOutputsStatus           bool
-	Environment                string
-	StackInstance              string
-	Application                string
-	SyncStackInstance          bool
-	SyncSkipParametersAndOplog bool
-	WriteOplogToStateOnError   bool
+	Verb                     string
+	DryRun                   bool
+	ManifestFilenames        []string
+	StateFilenames           []string
+	LoadFinalState           bool
+	MigrateState             bool
+	PruneStateParameters     bool
+	ResetStateParameters     []string
+	EnabledClouds            []string
+	Component                string   // invoke
+	Components               []string // deploy & undeploy, backup (supports a...b ranges)
+	OffsetComponent          string   // deploy & undeploy
+	LimitComponent           string   // deploy & undeploy
+	GuessComponent           bool     // undeploy
+	OsEnvironmentMode        string
+	EnvironmentOverrides     string
+	ComponentsBaseDir        string
+	GitOutputs               bool
+	GitOutputsStatus         bool
+	WriteOplogToStateOnError bool
 }

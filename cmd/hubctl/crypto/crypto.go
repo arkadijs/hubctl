@@ -121,7 +121,15 @@ func encryptionKeyInit(ver byte, blob []byte) (byte, []byte, []byte, error) {
 		return encryptionV4MarkerByte1, encryptedKey, clearKey, nil
 	}
 	return 0, nil, nil,
-		fmt.Errorf("Set %s or %s or %s", helpPassword, helpAwsKms, helpAzukeKeyvault)
+		fmt.Errorf("Set %s or %s or %s or %s", helpPassword, helpAwsKms, helpAzukeKeyvault, helpGcpKms)
+}
+
+// ResetKeyCache forgets the cached data key so the next Encrypt derives a fresh one
+// (after changing the password / KMS settings, and in tests).
+func ResetKeyCache() {
+	encryptionVer = 0
+	encryptionBlob = nil
+	encryptionKey = nil
 }
 
 func maybeEncryptionKeyInit() (byte, []byte, []byte, error) {
@@ -200,7 +208,8 @@ func Decrypt(encrypted []byte) ([]byte, error) {
 		overhead = EncryptionV4Overhead
 		blobLen = encryptionV4EncryptedBlobLen
 	}
-	if len(encrypted) < overhead+aes.BlockSize {
+	// Encrypt() never seals empty input, so the shortest valid message carries 1 byte of plaintext
+	if len(encrypted) <= overhead {
 		return nil, errors.New("Insufficient ciphertext length")
 	}
 

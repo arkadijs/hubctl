@@ -63,9 +63,7 @@ func invoke(args []string) error {
 		EnvironmentOverrides: environmentOverrides,
 		ComponentsBaseDir:    componentsBaseDir,
 	}
-	lifecycle.Invoke(request)
-
-	return nil
+	return lifecycle.Invoke(request)
 }
 
 func init() {

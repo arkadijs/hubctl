@@ -49,12 +49,9 @@ func initializeDir(args []string, stack bool) error {
 	}
 
 	if stack {
-		initialize.InitStack(dir)
-	} else {
-		initialize.InitComponent(dir)
+		return initialize.InitStack(dir)
 	}
-
-	return nil
+	return initialize.InitComponent(dir)
 }
 
 func init() {

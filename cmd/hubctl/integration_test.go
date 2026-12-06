@@ -467,7 +467,7 @@ components:
 	assert.Contains(t, pruneOut, "completely.removed")
 
 	// 6. Test `hubctl state edit --editor` over encrypted state
-	mustRunHubctl(t, dir, env, "state", "edit", "--editor", "sed -i 's/alice/bob-via-editor/'", "hub.yaml.state")
+	mustRunHubctl(t, dir, env, "state", "edit", "--editor", "sed -i.bak 's/alice/bob-via-editor/'", "hub.yaml.state")
 	getVal, _ := mustRunHubctl(t, dir, env, "state", "param", "get", "shared.owner", "hub.yaml.state")
 	assert.Equal(t, "bob-via-editor", strings.TrimSpace(getVal))
 
@@ -484,7 +484,8 @@ components:
 
 // Range expressions (`a...b`), hooks `componentDir` + env vars, `$HUB_STACK_NAME`, backup, and undeploy
 func TestIntegration_RangesHooksStackNameBackupAndUndeploy(t *testing.T) {
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir()) // macOS: /var -> /private/var, hooks see the resolved path
+	require.NoError(t, err)
 	env := map[string]string{
 		"HUB_STACK_NAME": "custom-stack-instance",
 	}
@@ -662,4 +663,108 @@ components:
 	mustRunHubctl(t, childDir, nil, "state", "component", "rm", "leaf", "hub.yaml.state")
 	compLsAfter, _ := mustRunHubctl(t, childDir, nil, "state", "component", "ls", "hub.yaml.state")
 	assert.NotContains(t, compLsAfter, "leaf")
+}
+
+func writeSimpleStack(t *testing.T, dir string, lifecycleExtra string, names []string, deployBody map[string]string) {
+	t.Helper()
+	var comps strings.Builder
+	for _, n := range names {
+		fmt.Fprintf(&comps, "  - name: %s\n    source: {dir: %s}\n", n, n)
+	}
+	writeFile(t, filepath.Join(dir, "hub.yaml"), fmt.Sprintf(`version: 1
+kind: stack
+meta: {name: demo}
+lifecycle:
+  verbs: [deploy, undeploy]
+  order: [%s]
+%scomponents:
+%s`, strings.Join(names, ", "), lifecycleExtra, comps.String()), 0644)
+	for _, n := range names {
+		extra := ""
+		if n == "bad" {
+			extra = "lifecycle:\n  verbs: [deploy, undeploy]\n  readyConditions:\n    - url: http://127.0.0.1:1/\n      waitSeconds: 1\n"
+		}
+		writeFile(t, filepath.Join(dir, n, "hub-component.yaml"), fmt.Sprintf("version: 1\nkind: component\nmeta: {name: %s}\n%soutputs:\n  - {name: %s.val, fromTfVar: val}\n", n, extra, n), 0644)
+		body := deployBody[n]
+		if body == "" {
+			body = "echo Outputs:\necho 'val = " + n + "-ok'\n"
+		}
+		writeFile(t, filepath.Join(dir, n, "deploy"), "#!/bin/sh\ntouch deployed.marker\n"+body, 0755)
+		writeFile(t, filepath.Join(dir, n, "undeploy"), "#!/bin/sh\nrm -f deployed.marker\n", 0755)
+	}
+}
+
+// A failed *optional* component must not have its ready conditions waited for
+// (regression: post-hook result used to overwrite the deploy error), and later components still run.
+func TestIntegration_OptionalComponentFailureSkipsReadyConditions(t *testing.T) {
+	dir := t.TempDir()
+	writeSimpleStack(t, dir, "  optional: [bad]\n", []string{"a", "bad", "z"},
+		map[string]string{"bad": "echo boom >&2\nexit 1\n"})
+	mustRunHubctl(t, dir, nil, "elaborate", "hub.yaml", "-o", "hub.yaml.elaborate")
+	start := time.Now()
+	_, stderr := mustRunHubctl(t, dir, nil, "deploy", "hub.yaml.elaborate", "-s", "hub.yaml.state", "--git-outputs=false")
+	assert.NotContains(t, stderr, "ready condition failed")
+	assert.Less(t, time.Since(start), 9*time.Second, "ready condition polling should not happen for a failed component")
+	assert.FileExists(t, filepath.Join(dir, "z/deployed.marker"))
+	out, _ := mustRunHubctl(t, dir, nil, "state", "output", "ls", "hub.yaml.state")
+	assert.Contains(t, out, "a:a.val = a-ok")
+	assert.Contains(t, out, "z:z.val = z-ok")
+	assert.NotContains(t, out, "bad:bad.val")
+}
+
+// A failed *mandatory* component aborts with non-zero exit, later components are untouched, and state records the error.
+func TestIntegration_MandatoryFailureAbortsAndRecordsState(t *testing.T) {
+	dir := t.TempDir()
+	writeSimpleStack(t, dir, "", []string{"a", "bad", "z"}, map[string]string{"bad": "exit 3\n"})
+	mustRunHubctl(t, dir, nil, "elaborate", "hub.yaml", "-o", "hub.yaml.elaborate")
+	_, stderr, err := runHubctl(t, dir, nil, "deploy", "hub.yaml.elaborate", "-s", "hub.yaml.state", "--git-outputs=false")
+	require.Error(t, err)
+	assert.Contains(t, stderr, "failed to deploy")
+	assert.FileExists(t, filepath.Join(dir, "a/deployed.marker"))
+	assert.NoFileExists(t, filepath.Join(dir, "z/deployed.marker"))
+
+	files, errs := storage.Check([]string{filepath.Join(dir, "hub.yaml.state")}, "state")
+	require.Empty(t, errs)
+	st, err := state.ParseState(files)
+	require.NoError(t, err)
+	require.NotNil(t, st)
+	assert.Equal(t, "error", st.Components["bad"].Status)
+	assert.Equal(t, "incomplete", st.Status)
+}
+
+// -o / -l select an inclusive window of the lifecycle order; bad selections are rejected.
+func TestIntegration_OffsetLimitWindowAndBadSelections(t *testing.T) {
+	dir := t.TempDir()
+	names := []string{"c1", "c2", "c3", "c4"}
+	writeSimpleStack(t, dir, "", names, nil)
+	mustRunHubctl(t, dir, nil, "elaborate", "hub.yaml", "-o", "hub.yaml.elaborate")
+	mustRunHubctl(t, dir, nil, "deploy", "hub.yaml.elaborate", "-s", "hub.yaml.state", "--git-outputs=false")
+	for _, n := range names {
+		require.NoError(t, os.Remove(filepath.Join(dir, n, "deployed.marker")))
+	}
+	mustRunHubctl(t, dir, nil, "deploy", "hub.yaml.elaborate", "-s", "hub.yaml.state", "--git-outputs=false", "-o", "c2", "-l", "c3")
+	assert.NoFileExists(t, filepath.Join(dir, "c1/deployed.marker"))
+	assert.FileExists(t, filepath.Join(dir, "c2/deployed.marker"))
+	assert.FileExists(t, filepath.Join(dir, "c3/deployed.marker"))
+	assert.NoFileExists(t, filepath.Join(dir, "c4/deployed.marker"))
+
+	_, _, err := runHubctl(t, dir, nil, "deploy", "hub.yaml.elaborate", "-s", "hub.yaml.state", "-o", "c3", "-l", "c1")
+	require.Error(t, err)
+	_, _, err = runHubctl(t, dir, nil, "deploy", "hub.yaml.elaborate", "-s", "hub.yaml.state", "-c", "nope")
+	require.Error(t, err)
+	_, stderr, err := runHubctl(t, dir, nil, "deploy", "hub.yaml.elaborate", "-n", "-c", "c1")
+	require.Error(t, err)
+	assert.Contains(t, stderr, "State file (-s) must be specified")
+}
+
+// `hubctl <extension>` exports $HUBCTL and $HUB so scripts can call back into hubctl.
+func TestIntegration_PlainExtensionGetsHubctlEnv(t *testing.T) {
+	dir := t.TempDir()
+	extDir := filepath.Join(dir, "ext")
+	writeFile(t, filepath.Join(extDir, "hubctl-probe"), "#!/bin/sh\necho \"H=$HUBCTL L=$HUB A=$*\"\n", 0755)
+	env := map[string]string{"HUBCTL": "", "HUB": "", "HUBCTL_EXTENSIONS": extDir}
+	out, _ := mustRunHubctl(t, dir, env, "ext", "probe", "--flag")
+	assert.Contains(t, out, "H="+testHubctlBin)
+	assert.Contains(t, out, "L="+testHubctlBin)
+	assert.Contains(t, out, "A=--flag")
 }

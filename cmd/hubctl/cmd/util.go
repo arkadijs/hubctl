@@ -7,25 +7,17 @@
 package cmd
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"os"
 
 	"github.com/spf13/cobra"
 
 	"github.com/arkadijs/hubctl/cmd/hubctl/lifecycle"
-	"github.com/arkadijs/hubctl/cmd/hubctl/metrics"
 	"github.com/arkadijs/hubctl/cmd/hubctl/util"
-)
-
-var (
-	metricTags  []string
-	metricStdin bool
 )
 
 var utilCmd = &cobra.Command{
@@ -47,46 +39,14 @@ In component's Makefile:
 
 	@echo
 	@echo Outputs:
-	@echo "password = $(password)\ntoken = $(token)" | hub util otp
+	@echo "password = $(password)\ntoken = $(token)" | hubctl util otp
 	@echo
 
-Do not call "hub util otp" more than once from the same component.
+Do not call "hubctl util otp" more than once from the same component.
 https://en.wikipedia.org/wiki/One-time_pad
 `,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return otpEncode(args)
-	},
-}
-
-var utilMetricsCmd = &cobra.Command{
-	Use:    "metrics <command>",
-	Hidden: true,
-	Short:  "Send usage metrics",
-	Long: `Send usage metrics in background to SuperHub and Datadog.
-
-We value your privacy and only send anonymized usage metrics for the following commands:
-- elaborate
-- deploy
-- undeploy
-- backup create
-- api *
-
-Usage metric contain:
-- Hub CLI command invoked without arguments, ie. 'deploy' or 'backup create', or 'api instance get'
-- synthetic machine id - an UUID generated in first interactive session (stdout is a TTY)
-- usage counter - 1 per invocation
-
-Edit $HOME/.hub-cache.yaml to change settings:
-
-  metrics:
-    disabled: false
-    host: 68af657e-6a51-4d4b-890c-4b548852724d
-
-Set 'disabled: true' to skip usage metrics reporting.
-Set 'host: ""' to send the counter but not the UUID.
-`,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		return putMetrics(args, metricTags)
 	},
 }
 
@@ -101,12 +61,12 @@ func otpEncode(args []string) error {
 	}
 	random, err := base64.RawStdEncoding.DecodeString(base64Random)
 	if err != nil {
-		log.Fatalf("Unable to decode base64 random: %v", err)
+		return fmt.Errorf("Unable to decode base64 random: %v", err)
 	}
 
 	input, err := io.ReadAll(os.Stdin)
 	if err != nil {
-		log.Fatalf("Unable to read input (read %d bytes): %v", len(input), err)
+		return fmt.Errorf("Unable to read input (read %d bytes): %v", len(input), err)
 	}
 	if len(input) == 0 || len(bytes.Trim(input, " \n\r")) == 0 {
 		return nil
@@ -114,37 +74,14 @@ func otpEncode(args []string) error {
 
 	output, err := util.OtpEncode(input, random)
 	if err != nil {
-		log.Fatalf("Unable to encode one-time pad: %v", err)
+		return fmt.Errorf("Unable to encode one-time pad: %v", err)
 	}
 	fmt.Printf("secrets = %s\n", output)
 
 	return nil
 }
 
-func putMetrics(args, tags []string) error {
-	if len(args) != 1 {
-		return errors.New("Metrics command has only one argument - command to send usage metric for")
-	}
-	cmd := args[0]
-
-	if metricStdin {
-		scanner := bufio.NewScanner(os.Stdin)
-		for scanner.Scan() {
-			line := scanner.Text()
-			if len(line) >= 3 {
-				tags = append(tags, line)
-			}
-		}
-	}
-	metrics.PutMetrics(cmd, tags)
-
-	return nil
-}
-
 func init() {
-	utilMetricsCmd.Flags().StringSliceVarP(&metricTags, "tags", "t", nil, "Additional tags key:value,...")
-	utilMetricsCmd.Flags().BoolVar(&metricStdin, "tags-stdin", false, "Read additional tags from stdin, key:value per line")
 	utilCmd.AddCommand(utilOtpCmd)
-	utilCmd.AddCommand(utilMetricsCmd)
 	RootCmd.AddCommand(utilCmd)
 }

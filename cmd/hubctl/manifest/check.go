@@ -7,12 +7,12 @@
 package manifest
 
 import (
-	"log"
+	"fmt"
 	"sort"
 	"strings"
 )
 
-func CheckComponentsExist(components []ComponentRef, toCheck ...string) {
+func CheckComponentsExist(components []ComponentRef, toCheck ...string) error {
 	mustExist := make([]string, 0)
 	for _, name := range toCheck {
 		if name != "" {
@@ -20,7 +20,7 @@ func CheckComponentsExist(components []ComponentRef, toCheck ...string) {
 		}
 	}
 	if len(mustExist) == 0 {
-		return
+		return nil
 	}
 	names := ComponentsNamesFromRefs(components)
 	sort.Strings(names)
@@ -33,8 +33,9 @@ func CheckComponentsExist(components []ComponentRef, toCheck ...string) {
 			}
 		}
 		if !found {
-			log.Fatalf("Component `%s` is specified but no such component found in `%s`",
+			return fmt.Errorf("Component `%s` is specified but no such component found in `%s`",
 				nameToCheck, strings.Join(names, ", "))
 		}
 	}
+	return nil
 }

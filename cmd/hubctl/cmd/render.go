@@ -63,10 +63,8 @@ func render(args []string) error {
 
 	config.AggWarnings = false
 
-	lifecycle.Render(manifests, stateManifests, componentName,
+	return lifecycle.Render(manifests, stateManifests, componentName,
 		templateKind, additionalParameters, args)
-
-	return nil
 }
 
 func init() {

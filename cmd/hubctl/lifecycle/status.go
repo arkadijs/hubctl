@@ -62,7 +62,7 @@ func calculateStackStatus(stackManifest *manifest.Manifest, stateManifest *state
 		// should force-undeployed stack become undeployed?
 		return "incomplete",
 			fmt.Sprintf("Mandatory components state:\n%s",
-				util.SprintDeps(statuses))
+				util.SprintDeps(mandatory))
 	}
 
 	return optionalStatus, ""

@@ -28,15 +28,25 @@ const (
 	stateUpdateSettleInterval = 2 * time.Second
 )
 
-func InitWriter(stateFiles *storage.Files, atWrite func(*StateManifest)) func(interface{}) {
+func InitWriter(stateFiles *storage.Files) func(interface{}) {
 	ch := make(chan interface{}, 4)
 	done := make(chan struct{})
 	ticker := time.NewTicker(1 * time.Second)
 	var stopOnce sync.Once
 	stopTicker := func() { stopOnce.Do(ticker.Stop) }
 
-	go writer(ch, done, ticker.C, stateFiles, atWrite)
+	go writer(ch, done, ticker.C, stateFiles)
 	update := func(v interface{}) {
+		if st, ok := v.(*StateManifest); ok {
+			// The caller keeps mutating `st` after the call; snapshot it here, on the caller's
+			// goroutine, so the writer goroutine never marshals a manifest that is being modified.
+			yamlBytes, err := marshalState(st)
+			if err != nil {
+				util.Warn("State write error: %v", err)
+				return
+			}
+			v = yamlBytes
+		}
 		ch <- v
 		if cmd, ok := v.(string); ok && cmd == "done" {
 			stopTicker()
@@ -50,20 +60,18 @@ func InitWriter(stateFiles *storage.Files, atWrite func(*StateManifest)) func(in
 }
 
 func writer(ch <-chan interface{}, done chan<- struct{}, ticker <-chan time.Time,
-	files *storage.Files, atWrite func(*StateManifest)) {
+	files *storage.Files) {
 
 	pending := false
 	var updated time.Time
-	var st *StateManifest
+	var st []byte
 
 	maybeWrite := func() {
 		if pending && st != nil {
-			err := WriteState(st, files)
-			if err != nil {
+			if err := writeStateBytes(st, files); err != nil {
+				// keep `pending` so the next tick (or the final "done") retries
 				util.Warn("State write error: %v", err)
-			}
-			if atWrite != nil {
-				atWrite(st)
+				return
 			}
 			pending = false
 		}
@@ -88,7 +96,7 @@ func writer(ch <-chan interface{}, done chan<- struct{}, ticker <-chan time.Time
 					log.Printf("Unknown command `%s` received by state writer", v)
 				}
 
-			case *StateManifest:
+			case []byte:
 				st = v
 				pending = true
 				updated = time.Now()
@@ -246,6 +254,11 @@ func UpdateOperation(st *StateManifest, id, operation, status string, options ma
 		Initiator: os.Getenv("USER"),
 	}
 	if found >= 0 {
+		// keep the original start time and initiator across status updates
+		op.Timestamp = ops[found].Timestamp
+		if ops[found].Initiator != "" {
+			op.Initiator = ops[found].Initiator
+		}
 		if op.Options == nil {
 			op.Options = ops[found].Options
 		}
@@ -322,7 +335,7 @@ func UpdatePhase(st *StateManifest, opId, name, status string) *StateManifest {
 	return st
 }
 
-func WriteState(st *StateManifest, stateFiles *storage.Files) error {
+func marshalState(st *StateManifest) ([]byte, error) {
 	if st.Version == 0 {
 		st.Version = CurrentStateVersion
 	}
@@ -333,9 +346,20 @@ func WriteState(st *StateManifest, stateFiles *storage.Files) error {
 
 	yamlBytes, err := yaml.Marshal(st)
 	if err != nil {
-		return fmt.Errorf("Unable to marshal state into YAML: %v", err)
+		return nil, fmt.Errorf("Unable to marshal state into YAML: %v", err)
 	}
+	return yamlBytes, nil
+}
 
+func WriteState(st *StateManifest, stateFiles *storage.Files) error {
+	yamlBytes, err := marshalState(st)
+	if err != nil {
+		return err
+	}
+	return writeStateBytes(yamlBytes, stateFiles)
+}
+
+func writeStateBytes(yamlBytes []byte, stateFiles *storage.Files) error {
 	written, errs := storage.Write(yamlBytes, stateFiles)
 	if len(errs) > 0 {
 		msg := fmt.Sprintf("Unable to write state: %s", util.Errors2(errs...))

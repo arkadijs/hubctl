@@ -8,7 +8,6 @@ package cel
 
 import (
 	"fmt"
-	"log"
 
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/interpreter"
@@ -18,52 +17,63 @@ import (
 	"github.com/arkadijs/hubctl/cmd/hubctl/util"
 )
 
-func Eval(expression, vars string, autoVars, yamlValue bool) {
+func Eval(expression, vars string, autoVars, yamlValue bool) error {
 	bindings, err := util.ParseKvList(vars)
 	if err != nil {
-		log.Fatalf("Unable to parse variable bindings: %v\n", err)
+		return fmt.Errorf("Unable to parse variable bindings: %v", err)
 	}
 	activation := &verboseActivation{bindings, autoVars}
 	env, err := cel.NewEnv()
 	if err != nil {
-		log.Fatalf("Unable to init CEL runtime: %v\n", err)
+		return fmt.Errorf("Unable to init CEL runtime: %v", err)
 	}
 	var out interface{}
 	if yamlValue {
-		out = yamlExpression(expression, env, activation)
+		out, err = yamlExpression(expression, env, activation)
 	} else {
-		out = plainExpression(expression, env, activation)
+		out, err = plainExpression(expression, env, activation)
+	}
+	if err != nil {
+		return err
 	}
 	fmt.Printf("%+v\n", out)
+	return nil
 }
 
-func plainExpression(expression string, env *cel.Env, activation interpreter.Activation) interface{} {
+func plainExpression(expression string, env *cel.Env, activation interpreter.Activation) (interface{}, error) {
 	ast, issues := env.Parse(expression)
 	if issues != nil && issues.Err() != nil {
-		log.Fatalf("CEL parse error: %s\n", issues.Err())
+		return nil, fmt.Errorf("CEL parse error: %s", issues.Err())
 	}
 	program, err := env.Program(ast)
 	if err != nil {
-		log.Fatalf("CEL program construction error: %s\n", err)
+		return nil, fmt.Errorf("CEL program construction error: %s", err)
 	}
 	out, _, err := program.Eval(activation)
 	if err != nil {
-		log.Fatalf("CEL evaluation error: %v\n", err)
+		return nil, fmt.Errorf("CEL evaluation error: %v", err)
 	}
-	return out
+	return out, nil
 }
 
-func yamlExpression(yamlExpression string, env *cel.Env, activation interpreter.Activation) string {
+func yamlExpression(yamlExpression string, env *cel.Env, activation interpreter.Activation) (string, error) {
+	var firstErr error
 	expanded := parameters.CurlyReplacement.ReplaceAllStringFunc(yamlExpression,
 		func(match string) string {
 			expression, isCel := parameters.StripCurly(match)
 			if !isCel {
 				util.Warn("`%s` is not a CEL substitution", match)
 			}
-			result := plainExpression(expression, env, activation)
+			result, err := plainExpression(expression, env, activation)
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				return match
+			}
 			return fmt.Sprintf("%+v", result)
 		})
-	return expanded
+	return expanded, firstErr
 }
 
 type verboseActivation struct {

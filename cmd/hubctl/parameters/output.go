@@ -129,7 +129,8 @@ func ExpandRequestedOutputsFromList(parameters LockedParameters, orderedOutputs 
 								requestedOutput.Name, requestedOutputValue, variable)
 						}
 					} else if RequireExpansion(substitution) {
-						log.Fatalf("Stack output `%s = %s` refer to substitution `%s` that expands to `%s`. This is surely a bug.",
+						// not expanded recursively - treat as unresolved so a half-expanded value is never emitted
+						util.Warn("Stack output `%s = %s` refer to substitution `%s` that expands to `%s`; nested substitutions are not supported",
 							requestedOutput.Name, requestedOutputValue, variable, substitution)
 					} else {
 						found++

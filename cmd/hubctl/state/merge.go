@@ -239,8 +239,15 @@ func mergeStateParameters(params parameters.LockedParameters, add []parameters.L
 func matchesParamSelector(p parameters.LockedParameter, selectors []string) bool {
 	qName := p.QName()
 	for _, sel := range selectors {
-		if sel == qName || sel == p.Name || util.ContainsPrefix([]string{sel}, p.Name) {
+		if sel == qName || sel == p.Name {
 			return true
+		}
+		// explicit trailing `*` glob only: `db.*` matches `db.host`, but `db` must not match `dbPassword`
+		if strings.HasSuffix(sel, "*") {
+			prefix := strings.TrimSuffix(sel, "*")
+			if strings.HasPrefix(qName, prefix) || strings.HasPrefix(p.Name, prefix) {
+				return true
+			}
 		}
 	}
 	return false

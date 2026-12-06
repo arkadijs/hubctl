@@ -7,6 +7,7 @@
 package lifecycle
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"strings"
@@ -47,8 +48,13 @@ func mergePlatformProvides(provides map[string][]string, platformProvides []stri
 	}
 }
 
+// mergeProvides registers what the component provides. It always records the provides, and returns
+// an error when the component declared `kubernetes` but its outputs are incomplete: the caller routes
+// it through util.MaybeError2 so the state is marked and flushed before exit (honours --force).
 func mergeProvides(provides map[string][]string, componentName string, componentProvides []string,
-	componentOutputs parameters.CapturedOutputs) {
+	componentOutputs parameters.CapturedOutputs) error {
+
+	var problem error
 
 	for _, prov := range componentProvides {
 		switch prov {
@@ -59,8 +65,9 @@ func mergeProvides(provides map[string][]string, componentName string, component
 					componentName, prov, epQName)
 				log.Print("Outputs:")
 				parameters.PrintCapturedOutputs(componentOutputs)
-				if !config.Force {
-					os.Exit(1)
+				if problem == nil {
+					problem = fmt.Errorf("component `%s` declared to provide `%s` but no `%s` output found",
+						componentName, prov, epQName)
 				}
 			}
 			domainQName := parameters.OutputQualifiedName("dns.domain", componentName)
@@ -74,8 +81,9 @@ func mergeProvides(provides map[string][]string, componentName string, component
 					componentName, prov, domainQName, nameQName)
 				log.Print("Outputs:")
 				parameters.PrintCapturedOutputs(componentOutputs)
-				if !config.Force {
-					os.Exit(1)
+				if problem == nil {
+					problem = fmt.Errorf("component `%s` declared to provide `%s` but neither `%s` nor `%s` output found",
+						componentName, prov, domainQName, nameQName)
 				}
 			}
 
@@ -94,6 +102,7 @@ func mergeProvides(provides map[string][]string, componentName string, component
 		}
 		provides[prov] = who
 	}
+	return problem
 }
 
 func eraseProvides(provides map[string][]string, componentName string) {

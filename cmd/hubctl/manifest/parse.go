@@ -21,9 +21,6 @@ import (
 	"github.com/arkadijs/hubctl/cmd/hubctl/util"
 )
 
-//go:embed hub-well-known-parameters.yaml
-var hubWellKnownParameters []byte
-
 func ParseManifest(manifestFilenames []string) (*Manifest, []Manifest, string, error) {
 	yamlBytes, manifestFilename, err := storage.CheckAndRead(manifestFilenames, "manifest")
 	if err != nil {
@@ -88,30 +85,13 @@ func ParseParametersManifest(manifestFilenames []string) (*ParametersManifest, s
 	return nil, manifestFilename, fmt.Errorf("No YAML documents found in %s", manifestFilename)
 }
 
-func GetWellKnownParametersManifest() (*WellKnownParametersManifest, error) {
-	yamlDocuments := bytes.Split(hubWellKnownParameters, []byte("\n---\n"))
-	for i, yamlDocument := range yamlDocuments {
-		if len(yamlDocument) == 0 {
-			continue
-		}
-		var manifest WellKnownParametersManifest
-		err := yaml.Unmarshal(yamlDocument, &manifest)
-		if err != nil {
-			return nil, fmt.Errorf("Unable to parse well-known parameters: %v", err)
-		}
-		if len(yamlDocuments) > i+1 {
-			util.Warn("Embedded well-known parameters manifest contains more than one YAML document, only first is used")
-		}
-		return &manifest, nil
-	}
-
-	return nil, fmt.Errorf("No YAML documents found in embedded well-known parameters manifest")
-}
-
 func ParseComponentsManifests(components []ComponentRef, stackBaseDir string, componentsBaseDir string) ([]Manifest, error) {
 	manifests := make([]Manifest, 0, len(components))
 	for _, component := range components {
-		dir := ComponentSourceDirFromRef(&component, stackBaseDir, componentsBaseDir)
+		dir, err := ComponentSourceDirFromRef(&component, stackBaseDir, componentsBaseDir)
+		if err != nil {
+			return nil, err
+		}
 		filename := filepath.Join(dir, "hub-component.yaml")
 		manifest, rest, _, err := ParseManifest([]string{filename})
 		if err != nil {
@@ -180,7 +160,7 @@ func GenerateLifecycleOrder(manifest *Manifest) ([]string, error) {
 			if util.Contains(componentsOrder, ref.Name) {
 				continue
 			}
-			dependencies, notDefinedDeps, err := resolveComponentDependencies(ref, componentsMap, "")
+			dependencies, notDefinedDeps, err := resolveComponentDependencies(ref, componentsMap, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -201,36 +181,35 @@ func GenerateLifecycleOrder(manifest *Manifest) ([]string, error) {
 	return componentsOrder, nil
 }
 
-func resolveComponentDependencies(ref ComponentRef, componentsMap map[string]ComponentRef, prevComponentName string) ([]string, []string, error) {
-	componentDependensies := ref.Depends
-	if len(componentDependensies) == 0 {
-		return componentDependensies, nil, nil
+// resolveComponentDependencies returns transitive dependencies of `ref` in
+// deployment order (post-order DFS), and names of dependencies that are not defined.
+// `path` is the chain of components being resolved, used to detect dependency
+// cycles of any length.
+func resolveComponentDependencies(ref ComponentRef, componentsMap map[string]ComponentRef, path []string) ([]string, []string, error) {
+	if util.Contains(path, ref.Name) {
+		return nil, nil, fmt.Errorf("Components dependency cycle detected in definition of \"%s\" component: %s",
+			ref.Name, strings.Join(append(append([]string{}, path...), ref.Name), " -> "))
 	}
-
-	if util.Contains(componentDependensies, ref.Name) || util.Contains(componentDependensies, prevComponentName) {
-		return nil, nil, fmt.Errorf("Components dependency cycle detected in definition of \"%s\" component", ref.Name)
+	if len(ref.Depends) == 0 {
+		return []string{}, nil, nil
 	}
+	path = append(append([]string{}, path...), ref.Name)
 
 	result := make([]string, 0)
 	notDefined := make([]string, 0)
-	for _, dependencyName := range componentDependensies {
-		if util.Contains(result, dependencyName) {
+	for _, dependencyName := range ref.Depends {
+		dependencyRef, exists := componentsMap[dependencyName]
+		if !exists {
+			notDefined = appendUniq(notDefined, []string{dependencyName})
 			continue
 		}
-		dependencyRef, exists := componentsMap[dependencyName]
-		if exists {
-			dependenciesChain, notDefinedChain, err := resolveComponentDependencies(dependencyRef, componentsMap, ref.Name)
-			if err != nil {
-				return nil, nil, err
-			}
-			result = appendUniq(result, dependenciesChain)
-			notDefined = appendUniq(notDefined, notDefinedChain)
-			result = append(result, dependencyName)
-		} else {
-			if !util.Contains(notDefined, dependencyName) {
-				notDefined = append(notDefined, dependencyName)
-			}
+		dependenciesChain, notDefinedChain, err := resolveComponentDependencies(dependencyRef, componentsMap, path)
+		if err != nil {
+			return nil, nil, err
 		}
+		result = appendUniq(result, dependenciesChain)
+		notDefined = appendUniq(notDefined, notDefinedChain)
+		result = appendUniq(result, []string{dependencyName})
 	}
 
 	return result, notDefined, nil

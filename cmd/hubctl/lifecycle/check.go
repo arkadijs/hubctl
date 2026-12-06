@@ -7,6 +7,7 @@
 package lifecycle
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -21,42 +22,47 @@ import (
 )
 
 // check there is a perfect match between components in Stack manifest and accompanied Components manifests
-func checkComponentsManifests(components []manifest.ComponentRef, componentsManifests []manifest.Manifest) {
+func checkComponentsManifests(components []manifest.ComponentRef, componentsManifests []manifest.Manifest) error {
 	refs := manifest.ComponentsNamesFromRefs(components)
 	docs := manifest.ComponentsNamesFromManifests(componentsManifests)
 	sort.Strings(refs)
 	sort.Strings(docs)
 	if !util.Equal(refs, docs) {
-		log.Fatalf("Components in stack manifest: %s;\n\tdoes not match components manifest documents: %s\n\t%s",
+		return fmt.Errorf("Components in stack manifest: %s;\n\tdoes not match components manifest documents: %s\n\t%s",
 			strings.Join(refs, ", "), strings.Join(docs, ", "),
 			"(do you have YAML file(s) with \\r\\n line endings?)")
 	}
+	return nil
 }
 
 // check sources is an accessible local directory
 func checkComponentsSourcesExist(order []string, components []manifest.ComponentRef, stackBaseDir, componentsBaseDir string,
-	skip func(int, string) bool) {
+	skip func(int, string) bool) error {
 	for i, name := range order {
 		if skip != nil && skip(i, name) {
 			continue
 		}
 		component := manifest.ComponentRefByName(components, name)
 		compName := manifest.ComponentQualifiedNameFromRef(component)
-		dir := manifest.ComponentSourceDirFromRef(component, stackBaseDir, componentsBaseDir)
+		dir, err := manifest.ComponentSourceDirFromRef(component, stackBaseDir, componentsBaseDir)
+		if err != nil {
+			return err
+		}
 		info, err := os.Stat(dir)
 		if err != nil {
-			log.Fatalf("`%s` source directory for component `%s` not found: %v", dir, compName, err)
+			return fmt.Errorf("`%s` source directory for component `%s` not found: %v", dir, compName, err)
 		}
 		if !info.IsDir() {
-			log.Fatalf("`%s` source for component `%s` is not a directory", dir, compName)
+			return fmt.Errorf("`%s` source for component `%s` is not a directory", dir, compName)
 		}
 	}
+	return nil
 }
 
 // check manifest.Lifecycle verbs
 func checkLifecycleVerbs(order []string, components []manifest.ComponentRef, componentsManifests []manifest.Manifest,
 	verbs []string, stackBaseDir, componentsBaseDir string,
-	skip func(int, string) bool) {
+	skip func(int, string) bool) error {
 
 	optionalVerbs := []string{"backup"}
 	for i, name := range order {
@@ -64,7 +70,10 @@ func checkLifecycleVerbs(order []string, components []manifest.ComponentRef, com
 			continue
 		}
 		component := manifest.ComponentRefByName(components, name)
-		dir := manifest.ComponentSourceDirFromRef(component, stackBaseDir, componentsBaseDir)
+		dir, err := manifest.ComponentSourceDirFromRef(component, stackBaseDir, componentsBaseDir)
+		if err != nil {
+			return err
+		}
 		for _, verb := range verbs {
 			if util.Contains(optionalVerbs, verb) {
 				continue
@@ -79,14 +88,15 @@ func checkLifecycleVerbs(order []string, components []manifest.ComponentRef, com
 						log.Print(msg)
 					}
 				} else {
-					log.Fatalf("%s;\n\tTry setting `lifecycle.bare: allow` in component's manifest if it's your intention", msg)
+					return fmt.Errorf("%s;\n\tTry setting `lifecycle.bare: allow` in component's manifest if it's your intention", msg)
 				}
 			}
 		}
 	}
+	return nil
 }
 
-func checkLifecycleOrder(components []manifest.ComponentRef, lifecycle manifest.Lifecycle) {
+func checkLifecycleOrder(components []manifest.ComponentRef, lifecycle manifest.Lifecycle) error {
 	refs := manifest.ComponentsNamesFromRefs(components)
 	sorted := make([]string, len(refs))
 	copy(sorted, refs)
@@ -99,7 +109,7 @@ func checkLifecycleOrder(components []manifest.ComponentRef, lifecycle manifest.
 		if len(lifecycle.Order) > 0 {
 			lifecycleOrder = strings.Join(lifecycle.Order, ", ")
 		}
-		log.Fatalf("Components: %s;\n\tdoes not match `lifecycle.order`: %s",
+		return fmt.Errorf("Components: %s;\n\tdoes not match `lifecycle.order`: %s",
 			strings.Join(refs, ", "), lifecycleOrder)
 	}
 
@@ -108,28 +118,29 @@ func checkLifecycleOrder(components []manifest.ComponentRef, lifecycle manifest.
 			lifecycle.Mandatory, lifecycle.Optional)
 	}
 	if !util.ContainsAll(sorted, lifecycle.Mandatory) {
-		log.Fatalf("lifecycle.mandatory = %v does not match component list:\n\t%v", lifecycle.Mandatory, sorted)
+		return fmt.Errorf("lifecycle.mandatory = %v does not match component list:\n\t%v", lifecycle.Mandatory, sorted)
 	}
 	if !util.ContainsAll(sorted, lifecycle.Optional) {
-		log.Fatalf("lifecycle.optional = %v does not match component list:\n\t%v", lifecycle.Optional, sorted)
+		return fmt.Errorf("lifecycle.optional = %v does not match component list:\n\t%v", lifecycle.Optional, sorted)
 	}
+	return nil
 }
 
-func checkVerbs(componentName string, availableVerbs []string, verb string) {
+func checkVerbs(componentName string, availableVerbs []string, verb string) error {
 	for _, supported := range availableVerbs {
 		if verb == supported {
-			return
+			return nil
 		}
 	}
 	available := "(none)"
 	if len(availableVerbs) > 0 {
 		available = strings.Join(availableVerbs, ", ")
 	}
-	util.MaybeFatalf("Verb `%s` is not supported by component `%s`, available verbs: %s",
+	return util.MaybeError("Verb `%s` is not supported by component `%s`, available verbs: %s",
 		verb, componentName, available)
 }
 
-func checkLifecycleRequires(components []manifest.ComponentRef, requires manifest.RequiresTuning) {
+func checkLifecycleRequires(components []manifest.ComponentRef, requires manifest.RequiresTuning) error {
 	refs := manifest.ComponentsNamesFromRefs(components)
 	sorted := make([]string, len(refs))
 	copy(sorted, refs)
@@ -139,14 +150,15 @@ func checkLifecycleRequires(components []manifest.ComponentRef, requires manifes
 		if i > 0 && i < len(req)-1 {
 			component := req[i+1:]
 			if !util.Contains(refs, component) {
-				log.Fatalf("lifecycle.requires.optional = %s component `%s` does not match component list:\n\t%v",
+				return fmt.Errorf("lifecycle.requires.optional = %s component `%s` does not match component list:\n\t%v",
 					req, component, sorted)
 			}
 		}
 	}
+	return nil
 }
 
-func checkComponentsDepends(components []manifest.ComponentRef, order []string) {
+func checkComponentsDepends(components []manifest.ComponentRef, order []string) error {
 	for _, component := range components {
 		if len(component.Depends) > 0 && !util.ContainsAll(order, component.Depends) {
 			var missing []string
@@ -155,13 +167,14 @@ func checkComponentsDepends(components []manifest.ComponentRef, order []string) 
 					missing = append(missing, dep)
 				}
 			}
-			log.Fatalf("Component `%s` `depends: %v` does not match component list",
+			return fmt.Errorf("Component `%s` `depends: %v` does not match component list",
 				manifest.ComponentQualifiedNameFromRef(&component), missing)
 		}
 	}
+	return nil
 }
 
-func checkStateMatch(state *state.StateManifest, elaborate *manifest.Manifest, stackParameters parameters.LockedParameters) {
+func checkStateMatch(state *state.StateManifest, elaborate *manifest.Manifest, stackParameters parameters.LockedParameters) error {
 	errs := make([]error, 0)
 
 	if state.Meta.Name != "" && state.Meta.Name != elaborate.Meta.Name {
@@ -207,7 +220,8 @@ func checkStateMatch(state *state.StateManifest, elaborate *manifest.Manifest, s
 		if config.Force {
 			util.Warn("%s", msg)
 		} else {
-			log.Fatal(msg)
+			return errors.New(msg)
 		}
 	}
+	return nil
 }

@@ -7,8 +7,6 @@
 package cmd
 
 import (
-	"io"
-
 	"github.com/spf13/cobra"
 
 	"github.com/arkadijs/hubctl/cmd/hubctl/lifecycle"
@@ -18,25 +16,17 @@ var undeployCmd = &cobra.Command{
 	Use:   "undeploy hub.yaml.elaborate",
 	Short: "Undeploy stack",
 	Long:  `Undeploy stack instance.`,
-	Annotations: map[string]string{
-		"usage-metering": "tags",
-	},
 	RunE: func(cmd *cobra.Command, args []string) error {
-		pipe := cmdContextPipe(cmd)
-		if pipe != nil {
-			defer pipe.Close()
-		}
-		return undeploy(args, pipe)
+		return undeploy(args)
 	},
 }
 
-func undeploy(args []string, pipe io.WriteCloser) error {
+func undeploy(args []string) error {
 	request, err := lifecycleRequest(args, "undeploy")
 	if err != nil {
 		return err
 	}
-	lifecycle.Execute(request, pipe)
-	return nil
+	return lifecycle.Execute(request)
 }
 
 func init() {
