@@ -8,7 +8,7 @@ package cmd
 
 import (
 	"errors"
-	"log"
+	"fmt"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -36,20 +36,20 @@ func generateDoc(args []string) error {
 		if os.IsNotExist(err) {
 			err = os.Mkdir(dir, 0775)
 			if err != nil {
-				log.Fatalf("Unable to create `%s`: %v", dir, err)
+				return fmt.Errorf("Unable to create `%s`: %v", dir, err)
 			}
 		} else {
-			log.Fatalf("Unable to stat `%s`: %v", dir, err)
+			return fmt.Errorf("Unable to stat `%s`: %v", dir, err)
 		}
 	} else {
 		if info != nil && !info.IsDir() {
-			log.Fatalf("`%s` is not a directory", dir)
+			return fmt.Errorf("`%s` is not a directory", dir)
 		}
 	}
 
 	err = doc.GenMarkdownTree(RootCmd, dir)
 	if err != nil {
-		log.Fatalf("Unable to generate command reference: %v", err)
+		return fmt.Errorf("Unable to generate command reference: %v", err)
 	}
 
 	return nil

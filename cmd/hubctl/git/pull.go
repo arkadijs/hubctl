@@ -21,10 +21,13 @@ import (
 	"github.com/arkadijs/hubctl/cmd/hubctl/util"
 )
 
-func Pull(manifestFilename string, baseDir string, reset, recurse, optimizeGitRemotes, asSubtree bool) {
+func Pull(manifestFilename string, baseDir string, reset, recurse, optimizeGitRemotes, asSubtree bool) error {
 
-	components, repos, manifests := pull(manifestFilename, baseDir, reset, recurse, optimizeGitRemotes, asSubtree,
+	components, repos, manifests, err := pull(manifestFilename, baseDir, reset, recurse, optimizeGitRemotes, asSubtree,
 		make([]string, 0), make([]LocalGitRepo, 0), make([]string, 0))
+	if err != nil {
+		return err
+	}
 
 	if len(repos) == 0 {
 		log.Printf("No Git sources found in %s", strings.Join(manifests, ", "))
@@ -34,14 +37,15 @@ func Pull(manifestFilename string, baseDir string, reset, recurse, optimizeGitRe
 			printLocalGitRepos(repos)
 		}
 	}
+	return nil
 }
 
 func pull(manifestFilename string, baseDir string, reset, recurse, optimizeGitRemotes, asSubtree bool,
-	components []string, repos []LocalGitRepo, manifests []string) ([]string, []LocalGitRepo, []string) {
+	components []string, repos []LocalGitRepo, manifests []string) ([]string, []LocalGitRepo, []string, error) {
 
 	stackManifest, rest, _, err := manifest.ParseManifest([]string{manifestFilename})
 	if err != nil {
-		log.Fatalf("Unable to pull %s: %v", manifestFilename, err)
+		return nil, nil, nil, fmt.Errorf("Unable to pull %s: %v", manifestFilename, err)
 	}
 	if len(rest) > 0 {
 		log.Printf("Stack manifest %s contains multiple YAML documents - using first document only", manifestFilename)
@@ -58,7 +62,7 @@ func pull(manifestFilename string, baseDir string, reset, recurse, optimizeGitRe
 
 	order, err := manifest.GenerateLifecycleOrder(stackManifest)
 	if err != nil {
-		log.Fatal(err)
+		return nil, nil, nil, err
 	}
 	stackManifest.Lifecycle.Order = order
 
@@ -70,11 +74,15 @@ func pull(manifestFilename string, baseDir string, reset, recurse, optimizeGitRe
 	components, repos, err = getGit(stackManifest.Meta.Source.Git, baseDirCurrent, stackName,
 		stackName, reset, optimizeGitRemotes, false, components, repos)
 	if err != nil {
-		log.Fatalf("%v", err)
+		return nil, nil, nil, err
 	}
 	for _, component := range stackManifest.Components {
+		componentDir, err := manifest.ComponentSourceDirFromRef(&component, stackBaseDir, baseDirCurrent) // TODO proper dir
+		if err != nil {
+			return nil, nil, nil, err
+		}
 		components, repos, err = getGit(component.Source.Git,
-			baseDirCurrent, manifest.ComponentSourceDirFromRef(&component, stackBaseDir, baseDirCurrent), // TODO proper dir
+			baseDirCurrent, componentDir,
 			manifest.ComponentQualifiedNameFromRef(&component),
 			reset, optimizeGitRemotes, asSubtree,
 			components, repos)
@@ -82,7 +90,7 @@ func pull(manifestFilename string, baseDir string, reset, recurse, optimizeGitRe
 			if config.Force {
 				util.Warn("%v", err)
 			} else {
-				log.Fatalf("%v", err)
+				return nil, nil, nil, err
 			}
 		}
 	}
@@ -90,15 +98,16 @@ func pull(manifestFilename string, baseDir string, reset, recurse, optimizeGitRe
 	manifests = append(manifests, manifestFilename)
 
 	if recurse && stackManifest.Meta.FromStack != "" {
-		fromStackManifestFilename := filepath.Join(stackManifest.Meta.FromStack, "hub.yaml")
+		fromStackDir, _, _ := manifest.ResolveFromStackDir(manifestFilename, stackManifest.Meta.FromStack)
+		fromStackManifestFilename := filepath.Join(fromStackDir, "hub.yaml")
 		if config.Debug {
 			log.Printf("Recursing into %s", fromStackManifestFilename)
 		}
-		components, repos, manifests = pull(fromStackManifestFilename, baseDir, reset, recurse, optimizeGitRemotes, asSubtree,
+		return pull(fromStackManifestFilename, baseDir, reset, recurse, optimizeGitRemotes, asSubtree,
 			components, repos, manifests)
 	}
 
-	return components, repos, manifests
+	return components, repos, manifests, nil
 }
 
 func getGit(source manifest.Git, baseDir string, relDir string, componentName string, reset, optimizeGitRemotes, asSubtree bool,
@@ -249,6 +258,7 @@ func emptyDir(dir string, removeContentIfForced bool) (bool, error) {
 			if err != nil {
 				return false, fmt.Errorf("Unable to force remove `%s`: %v", dir, err)
 			}
+			return true, nil
 		} else {
 			return false, fmt.Errorf("Pull target `%s` is not a directory, add -f / --force to override", dir)
 		}
@@ -263,6 +273,7 @@ func emptyDir(dir string, removeContentIfForced bool) (bool, error) {
 		if err != nil {
 			return false, fmt.Errorf("Unable to open dir `%s`: %v", dir, err)
 		}
+		defer dirFD.Close()
 		fileNames, err := dirFD.Readdirnames(1)
 		if err != nil && err != io.EOF {
 			return false, fmt.Errorf("Unable to read dir `%s`: %v", dir, err)
@@ -286,7 +297,6 @@ func emptyDir(dir string, removeContentIfForced bool) (bool, error) {
 				return false, fmt.Errorf("Pull target `%s` is not an empty directory, add -f / --force to override", dir)
 			}
 		}
-		dirFD.Close()
 		return true, nil
 	} else {
 		if !gitInfo.IsDir() {

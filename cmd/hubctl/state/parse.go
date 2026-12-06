@@ -8,7 +8,6 @@ package state
 
 import (
 	"fmt"
-	"log"
 
 	"gopkg.in/yaml.v3"
 
@@ -17,16 +16,17 @@ import (
 	"github.com/arkadijs/hubctl/cmd/hubctl/util"
 )
 
-func MustParseStateFiles(stateManifests []string) *StateManifest {
+// ParseStateFiles checks and loads state from the first usable of `stateManifests`.
+func ParseStateFiles(stateManifests []string) (*StateManifest, error) {
 	stateFiles, errs := storage.Check(stateManifests, "state")
 	if len(errs) > 0 {
-		log.Fatalf("Unable to check state files: %s", util.Errors2(errs...))
+		return nil, fmt.Errorf("Unable to check state files: %s", util.Errors2(errs...))
 	}
 	st, err := ParseState(stateFiles)
 	if err != nil {
-		log.Fatalf("Unable to load state: %v", err)
+		return nil, fmt.Errorf("Unable to load state: %v", err)
 	}
-	return st
+	return st, nil
 }
 
 // ParseStateRaw reads and unmarshals a state file (v1 or v2) without auto-converting v1 to v2.
@@ -99,16 +99,17 @@ func normalizeV2ComponentOutputs(st *StateManifest) {
 	}
 }
 
-func MustParseBackupBundles(backupBundles []string) *BackupManifest {
+// ParseBackupBundles checks and loads a backup bundle from the first usable of `backupBundles`.
+func ParseBackupBundles(backupBundles []string) (*BackupManifest, error) {
 	bundleFiles, errs := storage.Check(backupBundles, "backup bundle")
 	if len(errs) > 0 {
-		log.Fatalf("Unable to check backup bundle files: %s", util.Errors2(errs...))
+		return nil, fmt.Errorf("Unable to check backup bundle files: %s", util.Errors2(errs...))
 	}
 	bundle, err := ParseBackupBundle(bundleFiles)
 	if err != nil {
-		log.Fatalf("Unable to load backup bundle: %v", err)
+		return nil, fmt.Errorf("Unable to load backup bundle: %v", err)
 	}
-	return bundle
+	return bundle, nil
 }
 
 func ParseBackupBundle(files *storage.Files) (*BackupManifest, error) {

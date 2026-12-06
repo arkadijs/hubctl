@@ -16,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	gotemplate "text/template"
 
@@ -362,6 +363,7 @@ func processTemplate(filename, kind, componentName string,
 	if err != nil {
 		return []error{fmt.Errorf("Unable to open `%s` component template input `%s`: %v", componentName, filename, err)}
 	}
+	defer tmpl.Close()
 	byteContent, err := io.ReadAll(tmpl)
 	if err != nil {
 		return []error{fmt.Errorf("Unable to read `%s` component template content `%s`: %v", componentName, filename, err)}
@@ -371,7 +373,6 @@ func processTemplate(filename, kind, componentName string,
 		util.Warn("Unable to stat `%s` component template input `%s`: %v",
 			componentName, filename, err)
 	}
-	tmpl.Close()
 	content := string(byteContent)
 
 	outPath := filename
@@ -381,9 +382,14 @@ func processTemplate(filename, kind, componentName string,
 			break
 		}
 	}
+	outContent, errs := processor(content, filename, kind)
+	if len(errs) > 0 && outPath == filename {
+		// in-place template: never replace the source with a half-rendered result
+		return errs
+	}
 	out, err := os.Create(outPath)
 	if err != nil {
-		return []error{fmt.Errorf("Unable to open `%s` component template output `%s`: %v", componentName, outPath, err)}
+		return append(errs, fmt.Errorf("Unable to open `%s` component template output `%s`: %v", componentName, outPath, err))
 	}
 	defer out.Close()
 	if statInfo != nil {
@@ -392,8 +398,6 @@ func processTemplate(filename, kind, componentName string,
 			util.Warn("Unable to chmod `%s` component template output `%s`: %v", componentName, filename, err)
 		}
 	}
-
-	outContent, errs := processor(content, filename, kind)
 	if len(outContent) > 0 {
 		written, err := strings.NewReader(outContent).WriteTo(out)
 		if err != nil || written != int64(len(outContent)) {
@@ -490,7 +494,8 @@ func processReplacement(content, filename, componentName string, componentDepend
 
 func mustacheCompatibleBindings(kv map[string]interface{}) map[string]interface{} {
 	mkv := make(map[string]interface{})
-	for k, v := range kv {
+	for _, k := range sortedKeys(kv) {
+		v := kv[k]
 		mkv[strings.ReplaceAll(k, ".", "_")] = v
 	}
 	return mkv
@@ -511,7 +516,9 @@ func processMustache(content, filename, componentName string, kv map[string]inte
 
 func goTemplateBindings(kv map[string]interface{}) map[string]interface{} {
 	gkv := make(map[string]interface{})
-	for k, v := range kv {
+	// sorted so that conflicting names (`a` vs `a.b`) resolve the same way on every run
+	for _, k := range sortedKeys(kv) {
+		v := kv[k]
 		parts := strings.Split(k, ".")
 		innerkv := gkv
 		for i, part := range parts {
@@ -564,4 +571,13 @@ func processGo(content, filename, componentName string, kv map[string]interface{
 		return "", fmt.Errorf("unable to render go template `%s` of component `%s`: %v", filename, componentName, err)
 	}
 	return buffer.String(), nil
+}
+
+func sortedKeys(m map[string]interface{}) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

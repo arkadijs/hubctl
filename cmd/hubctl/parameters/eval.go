@@ -109,7 +109,8 @@ func ExpandParameter(parameter *manifest.Parameter, componentDepends []string, k
 		return []error{fmt.Errorf("Unable to expand parameter `%s` value `%+v`, which is not a string",
 			parameter.QName(), parameter.Value)}
 	}
-	value, errs, _ := expandValue(parameter, str, componentDepends, kv, 0)
+	looped := false
+	value, errs, _ := expandValue(parameter, str, componentDepends, kv, 0, &looped)
 	parameter.Value = value
 	return errs
 }
@@ -117,9 +118,10 @@ func ExpandParameter(parameter *manifest.Parameter, componentDepends []string, k
 const maxExpansionDepth = 10
 
 func expandValue(parameter *manifest.Parameter, value string, componentDepends []string,
-	kv map[string]interface{}, depth int) (string, []error, bool) {
+	kv map[string]interface{}, depth int, looped *bool) (string, []error, bool) {
 
 	if depth >= maxExpansionDepth {
+		*looped = true
 		return "(loop)", []error{fmt.Errorf("Probably loop expanding parameter `%s` value `%s`, reached `%s` at depth %d",
 			parameter.QName(), parameter.Value, value, depth)}, false
 	}
@@ -127,6 +129,10 @@ func expandValue(parameter *manifest.Parameter, value string, componentDepends [
 	mask := util.LooksLikeSecret(parameter.Name)
 	expandedValue := CurlyReplacement.ReplaceAllStringFunc(value,
 		func(match string) string {
+			if *looped {
+				// a loop was already reported: do not branch further (work would grow k^depth)
+				return "(loop)"
+			}
 			expr, isCel := StripCurly(match)
 			// TODO review: expansion search path is set to parameter's `component:`
 			// but in hub-component.yaml it may lead to the component being set to an
@@ -159,7 +165,7 @@ func expandValue(parameter *manifest.Parameter, value string, componentDepends [
 				log.Printf("--- %s => %s", manifest.ParameterQualifiedName(expr, parameter.Component), substitution)
 			}
 			if RequireExpansion(substitution) {
-				expanded, errs2, mask2 := expandValue(parameter, substitution, componentDepends, kv, depth+1)
+				expanded, errs2, mask2 := expandValue(parameter, substitution, componentDepends, kv, depth+1, looped)
 				mask = mask || mask2
 				errs = append(errs, errs2...)
 				substitution = expanded

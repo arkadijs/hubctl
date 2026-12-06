@@ -8,7 +8,6 @@ package cmd
 
 import (
 	"errors"
-	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -38,15 +37,8 @@ var backupCreateCmd = &cobra.Command{
 	Long: `Create backup of stack component(s).
 Each stack component that supports 'backup' verb is invoked.
 Bundle can be saved into multiple files and also sent to S3.`,
-	Annotations: map[string]string{
-		"usage-metering": "tags",
-	},
 	RunE: func(cmd *cobra.Command, args []string) error {
-		pipe := cmdContextPipe(cmd)
-		if pipe != nil {
-			defer pipe.Close()
-		}
-		return backupCreate(args, pipe)
+		return backupCreate(args)
 	},
 }
 
@@ -63,7 +55,7 @@ Parameters can be saved into multiple files and also sent to S3.`,
 	},
 }
 
-func backupCreate(args []string, pipe io.WriteCloser) error {
+func backupCreate(args []string) error {
 	if len(args) != 1 {
 		return errors.New("Backup Create command has only one argument - path to Stack Elaborate file")
 	}
@@ -83,14 +75,9 @@ func backupCreate(args []string, pipe io.WriteCloser) error {
 		Components:        components,
 		OsEnvironmentMode: osEnvironmentMode,
 		ComponentsBaseDir: componentsBaseDir,
-		Environment:       hubEnvironment,
-		StackInstance:     hubStackInstance,
-		Application:       hubApplication,
 	}
 
-	lifecycle.BackupCreate(request, bundleFiles, backupBundleInJson, backupAllowPartial, pipe)
-
-	return nil
+	return lifecycle.BackupCreate(request, bundleFiles, backupBundleInJson, backupAllowPartial)
 }
 
 func backupUnbundle(args []string) error {
@@ -107,10 +94,8 @@ func backupUnbundle(args []string) error {
 	erase := util.SplitPaths(backupEraseComponents)
 	includeOnly := util.SplitPaths(backupIncludeOnlyComponents)
 
-	compose.BackupUnbundle(bundles, parametersFiles,
+	return compose.BackupUnbundle(bundles, parametersFiles,
 		rename, erase, includeOnly)
-
-	return nil
 }
 
 func init() {

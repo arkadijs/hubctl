@@ -18,49 +18,60 @@ import (
 	"github.com/arkadijs/hubctl/cmd/hubctl/util"
 )
 
-func Invoke(request *Request) {
+func Invoke(request *Request) error {
 	stackManifest, componentsManifests, _, err := manifest.ParseManifest(request.ManifestFilenames)
 	if err != nil {
-		log.Fatalf("Unable to parse: %v", err)
+		return fmt.Errorf("Unable to parse: %v", err)
 	}
 
 	additionalEnvironment, err := util.ParseKvList(request.EnvironmentOverrides)
 	if err != nil {
-		log.Fatalf("Unable to parse additional environment variables `%s`: %v", request.EnvironmentOverrides, err)
+		return fmt.Errorf("Unable to parse additional environment variables `%s`: %v", request.EnvironmentOverrides, err)
 	}
 
 	osEnv, err := initOsEnv(request.OsEnvironmentMode)
 	if err != nil {
-		log.Fatalf("Unable to parse OS environment setup: %v", err)
+		return fmt.Errorf("Unable to parse OS environment setup: %v", err)
 	}
 
 	stateFiles, errs := storage.Check(request.StateFilenames, "state")
 	if len(errs) > 0 {
-		util.MaybeFatalf("Unable to check state file: %v", util.Errors2(errs...))
+		if err := util.MaybeError("Unable to check state file: %v", util.Errors2(errs...)); err != nil {
+			return err
+		}
 	}
 
 	order, err := manifest.GenerateLifecycleOrder(stackManifest)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	stackManifest.Lifecycle.Order = order
 
-	stackBaseDir := util.Basedir(request.ManifestFilenames)
+	stackBaseDir, err := util.Basedir(request.ManifestFilenames)
+	if err != nil {
+		return err
+	}
 	componentsBaseDir := request.ComponentsBaseDir
 	if componentsBaseDir == "" {
 		componentsBaseDir = stackBaseDir
 	}
 
-	manifest.CheckComponentsExist(stackManifest.Components, request.Component)
+	if err := manifest.CheckComponentsExist(stackManifest.Components, request.Component); err != nil {
+		return err
+	}
 	component := manifest.ComponentRefByName(stackManifest.Components, request.Component)
 	componentName := manifest.ComponentQualifiedNameFromRef(component)
 	componentManifest := manifest.ComponentManifestByRef(componentsManifests, component)
-	checkVerbs(request.Component, componentManifest.Lifecycle.Verbs, request.Verb)
+	if err := checkVerbs(request.Component, componentManifest.Lifecycle.Verbs, request.Verb); err != nil {
+		return err
+	}
 
 	st, err := state.ParseState(stateFiles)
 	if err != nil {
-		util.MaybeFatalf("Unable to load component `%s` state: %v",
-			request.Component, err)
+		if err := util.MaybeError("Unable to load component `%s` state: %v",
+			request.Component, err); err != nil {
+			return err
+		}
 	}
 	stackParameters := make(parameters.LockedParameters)
 	var orderedOutputs []parameters.CapturedOutput
@@ -81,8 +92,10 @@ func Invoke(request *Request) {
 	expandedComponentParameters, errs := parameters.ExpandParametersOrdered(componentName, componentManifest.Meta.Kind, component.Depends,
 		stackParameters, orderedOutputs, manifest.FlattenParameters(componentManifest.Parameters, componentManifest.Meta.Name))
 	if len(errs) > 0 {
-		util.MaybeFatalf("Component `%s` parameters expansion failed:\n\t%s",
-			componentName, util.Errors("\n\t", errs...))
+		if err := util.MaybeError("Component `%s` parameters expansion failed:\n\t%s",
+			componentName, util.Errors("\n\t", errs...)); err != nil {
+			return err
+		}
 	}
 	componentParameters := parameters.MergeParameters(make(parameters.LockedParameters), expandedComponentParameters)
 
@@ -91,13 +104,16 @@ func Invoke(request *Request) {
 		parameters.PrintLockedParameters(componentParameters)
 	}
 
-	dir := manifest.ComponentSourceDirFromRef(component, stackBaseDir, componentsBaseDir)
+	dir, err := manifest.ComponentSourceDirFromRef(component, stackBaseDir, componentsBaseDir)
+	if err != nil {
+		return err
+	}
 	if config.Debug {
 		log.Printf("Component `%s` directory: %s", request.Component, dir)
 	}
 	impl, err := findImplementation(dir, request.Verb, componentManifest)
 	if err != nil {
-		log.Fatalf("Failed to %s %s: %v", request.Verb, request.Component, err)
+		return fmt.Errorf("Failed to %s %s: %v", request.Verb, request.Component, err)
 	}
 	processEnv := mergeOsEnviron(
 		parametersInEnv(component, componentParameters, stackBaseDir),
@@ -115,8 +131,9 @@ func Invoke(request *Request) {
 	_, _, err = execImplementation(impl, true, false)
 
 	if err != nil {
-		util.MaybeFatalf("Failed to %s %s: %v", request.Verb, request.Component, err)
+		return util.MaybeError("Failed to %s %s: %v", request.Verb, request.Component, err)
 	}
+	return nil
 }
 
 func additionalEnvironmentToList(env map[string]string) []string {

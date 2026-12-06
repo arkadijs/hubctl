@@ -50,9 +50,7 @@ func celEval(args []string) error {
 	}
 
 	config.AggWarnings = false
-	cel.Eval(expression, bindings, celAutoVars, celYamlValue)
-
-	return nil
+	return cel.Eval(expression, bindings, celAutoVars, celYamlValue)
 }
 
 func init() {

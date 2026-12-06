@@ -7,8 +7,8 @@
 package lifecycle
 
 import (
+	"errors"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -99,7 +99,10 @@ func ExpandComponentRangeSpecs(specs []string, order []string, allowReverse bool
 	return expanded, nil
 }
 
-func Execute(request *Request, pipe io.WriteCloser) {
+// Execute runs deploy / undeploy for the selected components. Failures are returned (never
+// os.Exit); pending state writes are flushed on every path by the deferred util.Done, and ^C is
+// reported as *util.ExitError with code 130.
+func Execute(request *Request) error {
 	isDeploy := strings.HasPrefix(request.Verb, "deploy")
 	isUndeploy := strings.HasPrefix(request.Verb, "undeploy")
 	isSomeComponents := len(request.Components) > 0 || request.OffsetComponent != "" || request.LimitComponent != ""
@@ -110,42 +113,70 @@ func Execute(request *Request, pipe io.WriteCloser) {
 
 	stackManifest, componentsManifests, chosenManifestFilename, err := manifest.ParseManifest(request.ManifestFilenames)
 	if err != nil {
-		log.Fatalf("Unable to %s: %s", request.Verb, err)
-	}
-
-	if pipe != nil {
-		metricTags := fmt.Sprintf("stack:%s", stackManifest.Meta.Name)
-		_, _ = pipe.Write([]byte(metricTags))
-		pipe.Close()
+		return fmt.Errorf("Unable to %s: %s", request.Verb, err)
 	}
 
 	environment, err := util.ParseKvList(request.EnvironmentOverrides)
 	if err != nil {
-		log.Fatalf("Unable to parse environment settings `%s`: %v", request.EnvironmentOverrides, err)
+		return fmt.Errorf("Unable to parse environment settings `%s`: %v", request.EnvironmentOverrides, err)
 	}
 
 	order, err := manifest.GenerateLifecycleOrder(stackManifest)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	stackManifest.Lifecycle.Order = order
 
-	stackBaseDir := util.Basedir(request.ManifestFilenames)
+	stackBaseDir, err := util.Basedir(request.ManifestFilenames)
+	if err != nil {
+		return err
+	}
 	componentsBaseDir := request.ComponentsBaseDir
 	if componentsBaseDir == "" {
 		componentsBaseDir = stackBaseDir
 	}
 
 	components := stackManifest.Components
-	checkComponentsManifests(components, componentsManifests)
-	checkLifecycleOrder(components, stackManifest.Lifecycle)
-	checkLifecycleRequires(components, stackManifest.Lifecycle.Requires)
-	checkComponentsDepends(components, stackManifest.Lifecycle.Order)
-	manifest.CheckComponentsExist(components, request.OffsetComponent, request.LimitComponent)
+	if err := checkComponentsManifests(components, componentsManifests); err != nil {
+		return err
+	}
+	if err := checkLifecycleOrder(components, stackManifest.Lifecycle); err != nil {
+		return err
+	}
+	if err := checkLifecycleRequires(components, stackManifest.Lifecycle.Requires); err != nil {
+		return err
+	}
+	if err := checkComponentsDepends(components, stackManifest.Lifecycle.Order); err != nil {
+		return err
+	}
+	if err := manifest.CheckComponentsExist(components, request.OffsetComponent, request.LimitComponent); err != nil {
+		return err
+	}
+
+	// Validate the component selection before any state is read or written: expand `-c` ranges
+	// against the operation order and reject `-c` components that already lie inside `-o`/`-l`.
+	// (A guessed offset, see below, applies only when no component is selected explicitly.)
+	operationOrder := stackManifest.Lifecycle.Order
+	if isUndeploy {
+		operationOrder = util.Reverse(operationOrder)
+	}
+	expandedComponents, err := ExpandComponentRangeSpecs(request.Components, operationOrder, isUndeploy)
+	if err != nil {
+		return fmt.Errorf("Invalid component selection: %v", err)
+	}
+	request.Components = expandedComponents
+	if _, err := SelectComponents(operationOrder, request.Components,
+		request.OffsetComponent, request.LimitComponent, false); err != nil {
+		return err
+	}
+
 	optionalRequires := parseRequiresTunning(stackManifest.Lifecycle.Requires)
 	requiresOfOptionalComponents := calculateRequiresOfOptionalComponents(componentsManifests, &stackManifest.Lifecycle, stackManifest.Requires)
 	stackRequires := maybeOmitCloudRequires(stackManifest.Requires, request.EnabledClouds)
-	provides := checkStackRequires(stackRequires, optionalRequires, requiresOfOptionalComponents)
+	provides, err := checkStackRequires(stackRequires, optionalRequires, requiresOfOptionalComponents)
+	if err != nil {
+		return err
+	}
 	mergePlatformProvides(provides, stackManifest.Platform.Provides)
 	if config.Debug && len(provides) > 0 {
 		log.Print("Requirements provided by:")
@@ -154,7 +185,7 @@ func Execute(request *Request, pipe io.WriteCloser) {
 
 	osEnv, err := initOsEnv(request.OsEnvironmentMode)
 	if err != nil {
-		log.Fatalf("Unable to parse OS environment setup: %v", err)
+		return fmt.Errorf("Unable to parse OS environment setup: %v", err)
 	}
 
 	defer util.Done()
@@ -166,39 +197,55 @@ func Execute(request *Request, pipe io.WriteCloser) {
 	if len(request.StateFilenames) > 0 {
 		stateFiles, errs := storage.Check(request.StateFilenames, "state")
 		if len(errs) > 0 {
-			util.MaybeFatalf("Unable to check state files: %s", util.Errors2(errs...))
+			if err := util.MaybeError("Unable to check state files: %s", util.Errors2(errs...)); err != nil {
+				return err
+			}
 		}
-		storage.EnsureNoLockFiles(stateFiles)
+		if err := storage.EnsureNoLockFiles(stateFiles); err != nil {
+			return err
+		}
 		parsed, parsedFilename, err := state.ParseStateRaw(stateFiles)
 		if err != nil {
 			if isUndeploy || isSomeComponents {
 				if !util.NoSuchFile(err) {
-					log.Fatalf("Failed to read %v state files: %v", request.StateFilenames, err)
+					return fmt.Errorf("Failed to read %v state files: %v", request.StateFilenames, err)
 				}
 				if isSomeComponents && isDeploy {
 					comps := request.OffsetComponent
 					if comps == "" {
 						comps = strings.Join(request.Components, ", ")
 					}
-					util.MaybeFatalf("Component `%s` is specified but failed to read %v state file(s): %v",
-						comps, request.StateFilenames, err)
+					if err := util.MaybeError("Component `%s` is specified but failed to read %v state file(s): %v",
+						comps, request.StateFilenames, err); err != nil {
+						return err
+					}
 				}
 			} else if !util.NoSuchFile(err) {
-				log.Fatalf("Failed to read %v state files: %v", request.StateFilenames, err)
+				return fmt.Errorf("Failed to read %v state files: %v", request.StateFilenames, err)
 			}
 		} else if parsed != nil {
 			if parsed.Version == state.StateVersionV1 {
 				if request.MigrateState || config.Force {
-					if config.Verbose {
-						log.Printf("Migrating v1 state `%s` to v2 format", parsedFilename)
+					via := "--migrate-state"
+					if !request.MigrateState {
+						via = "--force"
 					}
 					converted, _, convErr := state.ConvertV1ToV2(parsed, stackManifest, componentsManifests, state.MigrateOptions{})
 					if convErr != nil {
-						log.Fatalf("Unable to migrate v1 state `%s`: %v", parsedFilename, convErr)
+						return fmt.Errorf("Unable to migrate v1 state `%s`: %v", parsedFilename, convErr)
 					}
+					backups, bakErr := state.BackupLocalStateFiles(stateFiles)
+					if bakErr != nil {
+						return fmt.Errorf("Refusing to overwrite v1 state `%s` without a backup: %v", parsedFilename, bakErr)
+					}
+					util.Warn("State file `%s` is v1 and was migrated to v2 format (%s); it will be overwritten as v2 and "+
+						"the legacy `hub` binary can no longer read it. %s "+
+						"Review with `hubctl state validate`; outputs that could not be attributed were dropped "+
+						"(use `hubctl state migrate --dry-run` next time to preview).",
+						parsedFilename, via, v1BackupNote(backups))
 					parsed = converted
 				} else {
-					log.Fatalf("State file `%s` is in legacy v1 format; run `hubctl state migrate %s %s` first (or pass `--migrate-state`)",
+					return fmt.Errorf("State file `%s` is in legacy v1 format; run `hubctl state migrate %s %s` first (or pass `--migrate-state`)",
 						parsedFilename, chosenManifestFilename, parsedFilename)
 				}
 			}
@@ -208,15 +255,11 @@ func Execute(request *Request, pipe io.WriteCloser) {
 			operationsHistory = parsed.Operations
 		}
 
-		var syncer func(*state.StateManifest)
-		if request.SyncStackInstance && request.StackInstance != "" {
-			syncer = hubSyncer(request)
-		}
-		stateUpdater = state.InitWriter(stateFiles, syncer)
+		stateUpdater = state.InitWriter(stateFiles)
 
 		u, err := uuid.NewRandom()
 		if err != nil {
-			log.Fatalf("Unable to generate operation Id random v4 UUID: %v", err)
+			return fmt.Errorf("Unable to generate operation Id random v4 UUID: %v", err)
 		}
 		operationLogId = u.String()
 	}
@@ -234,7 +277,7 @@ func Execute(request *Request, pipe io.WriteCloser) {
 	if deploymentId == "" {
 		u, err := uuid.NewRandom()
 		if err != nil {
-			log.Fatalf("Unable to generate `hub.deploymentId` random v4 UUID: %v", err)
+			return fmt.Errorf("Unable to generate `hub.deploymentId` random v4 UUID: %v", err)
 		}
 		deploymentId = u.String()
 	}
@@ -266,16 +309,16 @@ func Execute(request *Request, pipe io.WriteCloser) {
 		manifest.FlattenParameters(stackManifest.Parameters, chosenManifestFilename),
 		extraExpansionValues,
 		func(parameter manifest.Parameter) (interface{}, error) {
-			return AskParameter(parameter, environment,
-				request.Environment, request.StackInstance, request.Application,
-				isDeploy)
+			return AskParameter(parameter, environment)
 		})
 	if len(errs) > 0 {
-		log.Fatalf("Failed to lock stack parameters:\n\t%s", util.Errors("\n\t", errs...))
+		return fmt.Errorf("Failed to lock stack parameters:\n\t%s", util.Errors("\n\t", errs...))
 	}
 
 	if stateManifest != nil {
-		checkStateMatch(stateManifest, stackManifest, stackParameters)
+		if err := checkStateMatch(stateManifest, stackManifest, stackParameters); err != nil {
+			return err
+		}
 		state.MergeParsedStateParametersWithOptions(stateManifest, stackParameters, provides,
 			request.PruneStateParameters, request.ResetStateParameters)
 	}
@@ -328,49 +371,23 @@ func Execute(request *Request, pipe io.WriteCloser) {
 		}
 	}
 
-	// E2: Expand `a...b`, `...b`, `a...` component ranges against execution `order`
-	expandedComponents, err := ExpandComponentRangeSpecs(request.Components, order, isUndeploy)
-	if err != nil {
-		log.Fatalf("Invalid component selection: %v", err)
-	}
-	request.Components = expandedComponents
-
 	if config.Verbose {
 		printStartBlurb(request, chosenManifestFilename, stackManifest)
 	}
 
-	offsetComponentIndex := util.Index(order, request.OffsetComponent)
-	limitComponentIndex := util.Index(order, request.LimitComponent)
-	if offsetComponentIndex >= 0 && limitComponentIndex >= 0 &&
-		limitComponentIndex < offsetComponentIndex && !offsetGuessed {
-		log.Fatalf("Specified --limit %s (%d) is before specified --offset %s (%d) in component order",
-			request.LimitComponent, limitComponentIndex, request.OffsetComponent, offsetComponentIndex)
+	selection, err := SelectComponents(order, request.Components,
+		request.OffsetComponent, request.LimitComponent, offsetGuessed)
+	if err != nil {
+		return err
 	}
-	hasRangeBounds := offsetComponentIndex >= 0 || limitComponentIndex >= 0
-	inOffsetLimitRange := func(i int) bool {
-		if offsetComponentIndex >= 0 && i < offsetComponentIndex {
-			return false
-		}
-		if limitComponentIndex >= 0 && i > limitComponentIndex {
-			return false
-		}
-		return true
-	}
-	skipComponent := func(i int, name string) bool {
-		if len(request.Components) > 0 && hasRangeBounds {
-			return !util.Contains(request.Components, name) && !inOffsetLimitRange(i)
-		}
-		if len(request.Components) > 0 {
-			return !util.Contains(request.Components, name)
-		}
-		if hasRangeBounds {
-			return !inOffsetLimitRange(i)
-		}
-		return false
-	}
+	skipComponent := selection.Skip
 
-	checkComponentsSourcesExist(order, components, stackBaseDir, componentsBaseDir, skipComponent)
-	checkLifecycleVerbs(order, components, componentsManifests, stackManifest.Lifecycle.Verbs, stackBaseDir, componentsBaseDir, skipComponent)
+	if err := checkComponentsSourcesExist(order, components, stackBaseDir, componentsBaseDir, skipComponent); err != nil {
+		return err
+	}
+	if err := checkLifecycleVerbs(order, components, componentsManifests, stackManifest.Lifecycle.Verbs, stackBaseDir, componentsBaseDir, skipComponent); err != nil {
+		return err
+	}
 
 	failedComponents := make([]string, 0)
 
@@ -441,10 +458,12 @@ NEXT_COMPONENT:
 				}
 			}
 			if len(failed) > 0 {
-				maybeFatalIfMandatory(&stackManifest.Lifecycle, componentName,
+				if err := maybeFatalIfMandatory(&stackManifest.Lifecycle, componentName,
 					fmt.Sprintf("Component `%s` failed to %s: depends on failed optional component `%s`",
 						componentName, request.Verb, strings.Join(failed, ", ")),
-					updateStateComponentFailed)
+					updateStateComponentFailed); err != nil {
+					return err
+				}
 				failedComponents = append(failedComponents, componentName)
 				continue NEXT_COMPONENT
 			}
@@ -466,10 +485,12 @@ NEXT_COMPONENT:
 		}
 		if len(expansionErrs) > 0 {
 			log.Printf("Component `%s` failed to %s", componentName, request.Verb)
-			maybeFatalIfMandatory(&stackManifest.Lifecycle, componentName,
+			if err := maybeFatalIfMandatory(&stackManifest.Lifecycle, componentName,
 				fmt.Sprintf("Component `%s` parameters expansion failed:\n\t%s",
 					componentName, util.Errors("\n\t", expansionErrs...)),
-				updateStateComponentFailed)
+				updateStateComponentFailed); err != nil {
+				return err
+			}
 			failedComponents = append(failedComponents, componentName)
 			continue NEXT_COMPONENT
 		}
@@ -478,10 +499,16 @@ NEXT_COMPONENT:
 
 		if optionalNotProvided, err := prepareComponentRequires(provides, stackManifest.Lifecycle.Order, componentName, componentManifest, allParameters, upstreamOutputsMap, optionalRequires, request.EnabledClouds); len(optionalNotProvided) > 0 || err != nil {
 			if err != nil {
+				var setupErr *requirementSetupError
+				if errors.As(err, &setupErr) {
+					return err // the environment cannot be set up: nothing sensible to continue with
+				}
 				if request.Verb == "undeploy" {
 					util.Warn("%v", err)
 				} else {
-					maybeFatalIfMandatory(&stackManifest.Lifecycle, componentName, fmt.Sprintf("%v", err), updateStateComponentFailed)
+					if fatal := maybeFatalIfMandatory(&stackManifest.Lifecycle, componentName, fmt.Sprintf("%v", err), updateStateComponentFailed); fatal != nil {
+						return fatal
+					}
 					continue NEXT_COMPONENT
 				}
 			}
@@ -517,7 +544,10 @@ NEXT_COMPONENT:
 		if err != nil {
 			util.Warn("Unable to set %s: %v", HubEnvVarNameRandom, err)
 		}
-		componentDir := manifest.ComponentSourceDirFromRef(component, stackBaseDir, componentsBaseDir)
+		componentDir, err := manifest.ComponentSourceDirFromRef(component, stackBaseDir, componentsBaseDir)
+		if err != nil {
+			return err
+		}
 
 		verb := maybeTestVerb(request.Verb, request.DryRun)
 
@@ -529,7 +559,9 @@ NEXT_COMPONENT:
 				stateManifest = state.AppendOperationLog(stateManifest, operationLogId,
 					fmt.Sprintf("%v%s", err, formatStdoutStderr(stdout, stderr)))
 			}
-			util.MaybeFatalf2(updateStateComponentFailed, "One of %s hooks failed. See logs", preHookVerb)
+			if err := util.MaybeError2(updateStateComponentFailed, "One of %s hooks failed. See logs", preHookVerb); err != nil {
+				return err
+			}
 		}
 
 		stdout, stderr, err = delegate(verb,
@@ -550,9 +582,11 @@ NEXT_COMPONENT:
 				}
 				break NEXT_COMPONENT
 			}
-			maybeFatalIfMandatory(&stackManifest.Lifecycle, componentName,
+			if err := maybeFatalIfMandatory(&stackManifest.Lifecycle, componentName,
 				fmt.Sprintf("Component `%s` failed to %s: %v", componentName, request.Verb, err),
-				updateStateComponentFailed)
+				updateStateComponentFailed); err != nil {
+				return err
+			}
 			failedComponents = append(failedComponents, componentName)
 		} else if isDeploy {
 			rawOutputsCaptured, componentOutputs, dynamicProvides, errs :=
@@ -561,10 +595,12 @@ NEXT_COMPONENT:
 			rawOutputs = rawOutputsCaptured
 			if len(errs) > 0 {
 				log.Printf("Component `%s` failed to %s", componentName, request.Verb)
-				maybeFatalIfMandatory(&stackManifest.Lifecycle, componentName,
+				if err := maybeFatalIfMandatory(&stackManifest.Lifecycle, componentName,
 					fmt.Sprintf("Component `%s` outputs capture failed:\n\t%s",
 						componentName, util.Errors("\n\t", errs...)),
-					updateStateComponentFailed)
+					updateStateComponentFailed); err != nil {
+					return err
+				}
 				failedComponents = append(failedComponents, componentName)
 			}
 			if len(componentOutputs) > 0 &&
@@ -595,7 +631,11 @@ NEXT_COMPONENT:
 			}
 			parameters.MergeOutputs(ownComponentOutputs, componentComplexOutputs)
 
-			mergeProvides(provides, componentName, append(dynamicProvides, componentManifest.Provides...), ownComponentOutputs)
+			if provErr := mergeProvides(provides, componentName, append(dynamicProvides, componentManifest.Provides...), ownComponentOutputs); provErr != nil {
+				if err := util.MaybeError2(updateStateComponentFailed, "%v", provErr); err != nil {
+					return err
+				}
+			}
 		} else if isUndeploy {
 			eraseProvides(provides, componentName)
 			liveState = state.ClearComponentOutputs(liveState, componentName, stackParameters, stackManifest.Outputs, noEnvironmentProvides(provides))
@@ -609,7 +649,9 @@ NEXT_COMPONENT:
 				stateManifest = state.AppendOperationLog(stateManifest, operationLogId,
 					fmt.Sprintf("%v%s", err, formatStdoutStderr(stdout, stderr)))
 			}
-			util.MaybeFatalf2(updateStateComponentFailed, "One of %s hooks failed. See logs", postHookVerb)
+			if err := util.MaybeError2(updateStateComponentFailed, "One of %s hooks failed. See logs", postHookVerb); err != nil {
+				return err
+			}
 		}
 
 		if ctx.Err() != nil {
@@ -618,7 +660,7 @@ NEXT_COMPONENT:
 		}
 
 		if isDeploy {
-			final := componentIndex == len(order)-1
+			final := isFinalOfRun(order, componentIndex, skipComponent, liveState)
 			liveState = state.UpdateState(liveState, componentName,
 				stackParameters, expandedComponentParameters,
 				rawOutputs, ownComponentOutputs, stackManifest.Outputs,
@@ -628,7 +670,7 @@ NEXT_COMPONENT:
 			}
 		}
 
-		if err == nil && isDeploy {
+		if err == nil && isDeploy && !util.Contains(failedComponents, componentName) {
 			readyOrdered := state.ResolveComponentOutputs(
 				liveState,
 				stackManifest.Lifecycle.Order,
@@ -646,14 +688,16 @@ NEXT_COMPONENT:
 					break
 				}
 				log.Printf("Component `%s` failed to %s", componentName, request.Verb)
-				maybeFatalIfMandatory(&stackManifest.Lifecycle, componentName,
+				if err := maybeFatalIfMandatory(&stackManifest.Lifecycle, componentName,
 					fmt.Sprintf("Component `%s` ready condition failed: %v", componentName, err),
-					updateStateComponentFailed)
+					updateStateComponentFailed); err != nil {
+					return err
+				}
 				failedComponents = append(failedComponents, componentName)
 			}
 		}
 
-		if err == nil && config.Verbose {
+		if !util.Contains(failedComponents, componentName) && config.Verbose {
 			log.Printf("Component `%s` completed %s", componentName, request.Verb)
 		}
 
@@ -678,8 +722,7 @@ NEXT_COMPONENT:
 			stateUpdater(stateManifest)
 			stateUpdater("sync")
 		}
-		util.Done()
-		os.Exit(130)
+		return &util.ExitError{Code: 130} // ^C: exit silently, state is flushed by util.Done
 	}
 
 	stackReadyConditionFailed := false
@@ -693,7 +736,9 @@ NEXT_COMPONENT:
 				stateManifest = state.UpdateOperation(stateManifest, operationLogId, request.Verb, "error", nil)
 				stateUpdater(stateManifest)
 			}
-			util.MaybeFatalf("%s", message)
+			if err := util.MaybeError("%s", message); err != nil {
+				return err
+			}
 			stackReadyConditionFailed = true
 		}
 	}
@@ -726,6 +771,7 @@ NEXT_COMPONENT:
 		}
 		printEndBlurb(request, stackManifest)
 	}
+	return nil
 }
 
 func optionalComponent(lifecycle *manifest.Lifecycle, componentName string) bool {
@@ -733,15 +779,17 @@ func optionalComponent(lifecycle *manifest.Lifecycle, componentName string) bool
 		util.Contains(lifecycle.Optional, componentName)
 }
 
-func maybeFatalIfMandatory(lifecycle *manifest.Lifecycle, componentName string, msg string, cleanup func(string, bool)) {
+// maybeFatalIfMandatory records the failure in state; it returns the error for a mandatory
+// component (unless --force) and only warns for an optional one.
+func maybeFatalIfMandatory(lifecycle *manifest.Lifecycle, componentName string, msg string, cleanup func(string, bool)) error {
 	if optionalComponent(lifecycle, componentName) {
 		util.Warn("%s", msg)
 		if cleanup != nil {
 			cleanup(msg, false)
 		}
-	} else {
-		util.MaybeFatalf2(cleanup, "%s", msg)
+		return nil
 	}
+	return util.MaybeError2(cleanup, "%s", msg)
 }
 
 func addLockedParameter(params parameters.LockedParameters, name, env, value string) {
@@ -1061,4 +1109,11 @@ func parametersInEnvWithDir(component *manifest.ComponentRef, componentParameter
 	}
 
 	return mergeOsEnviron(envParameters)
+}
+
+func v1BackupNote(backups []string) string {
+	if len(backups) == 0 {
+		return "No local state file to back up (remote state): keep your own copy of the v1 file if you still need it."
+	}
+	return "Original v1 content saved to " + strings.Join(backups, ", ") + "."
 }

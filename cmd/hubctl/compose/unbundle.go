@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -22,9 +23,12 @@ import (
 )
 
 func BackupUnbundle(bundlesFilenames [][]string, parametersFiles []string,
-	rename, erase, includeOnly []string) {
+	rename, erase, includeOnly []string) error {
 
-	renames := prepareComponentRenames(rename)
+	renames, err := prepareComponentRenames(rename)
+	if err != nil {
+		return err
+	}
 
 	if len(parametersFiles) == 0 && config.Verbose && !config.Debug {
 		config.Verbose = false
@@ -39,7 +43,10 @@ func BackupUnbundle(bundlesFilenames [][]string, parametersFiles []string,
 		log.Printf("Unbundling %v%s", bundlesFilenames, params)
 	}
 
-	bundles := parseBundles(bundlesFilenames)
+	bundles, err := parseBundles(bundlesFilenames)
+	if err != nil {
+		return err
+	}
 
 	var outputs *storage.Files
 	if len(parametersFiles) > 0 {
@@ -48,7 +55,7 @@ func BackupUnbundle(bundlesFilenames [][]string, parametersFiles []string,
 			if config.Force {
 				util.Warn("Unable to check output parameters file(s): %v", util.Errors2(errs...))
 			} else {
-				log.Fatalf("Unable to check output parameters file(s): %v", util.Errors2(errs...))
+				return fmt.Errorf("Unable to check output parameters file(s): %v", util.Errors2(errs...))
 			}
 		}
 		outputs = checked
@@ -60,46 +67,52 @@ func BackupUnbundle(bundlesFilenames [][]string, parametersFiles []string,
 	params := transformBackupsToParameters(backups)
 	yamlBytes, err := yaml.Marshal(params)
 	if err != nil {
-		log.Fatalf("Unable to marshal parameters into YAML: %v", err)
+		return fmt.Errorf("Unable to marshal parameters into YAML: %v", err)
 	}
 	if outputs != nil {
 		_, errs := storage.Write(yamlBytes, outputs)
 		if len(errs) > 0 {
-			log.Fatalf("Unable to write restore parameters: %s", util.Errors2(errs...))
+			return fmt.Errorf("Unable to write restore parameters: %s", util.Errors2(errs...))
 		}
 
 	} else {
 		_, _ = os.Stdout.Write([]byte("--- yaml\n"))
 		_, _ = os.Stdout.Write(yamlBytes)
 	}
+	return nil
 }
 
-func prepareComponentRenames(rename []string) map[string]string {
+func prepareComponentRenames(rename []string) (map[string]string, error) {
 	renames := make(map[string]string)
 	for _, ren := range rename {
 		fromTo := strings.Split(ren, ":")
 		if len(fromTo) != 2 {
-			log.Fatalf("Bad component rename specification `%s`", ren)
+			return nil, fmt.Errorf("Bad component rename specification `%s`", ren)
 		}
 		from := fromTo[0]
 		to := fromTo[1]
 		if from == "" || to == "" {
-			log.Fatalf("Bad component rename specification `%s`", ren)
+			return nil, fmt.Errorf("Bad component rename specification `%s`", ren)
 		}
 		toAlready, exist := renames[from]
 		if exist {
-			log.Fatalf("`%s` already renamed to `%s`, cannot rename to `%s`", from, toAlready, to)
+			return nil, fmt.Errorf("`%s` already renamed to `%s`, cannot rename to `%s`", from, toAlready, to)
 		}
+		renames[from] = to
 	}
-	return renames
+	return renames, nil
 }
 
-func parseBundles(bundlesFilenames [][]string) []*state.BackupManifest {
+func parseBundles(bundlesFilenames [][]string) ([]*state.BackupManifest, error) {
 	bundles := make([]*state.BackupManifest, 0, len(bundlesFilenames))
 	for _, filename := range bundlesFilenames {
-		bundles = append(bundles, state.MustParseBackupBundles(filename))
+		bundle, err := state.ParseBackupBundles(filename)
+		if err != nil {
+			return nil, err
+		}
+		bundles = append(bundles, bundle)
 	}
-	return bundles
+	return bundles, nil
 }
 
 func extractBackups(bundles []*state.BackupManifest,
@@ -176,7 +189,13 @@ func warnBackupPriority(backups map[string]state.ComponentBackup, allBackups map
 
 func transformBackupsToParameters(backups map[string]state.ComponentBackup) *manifest.ParametersManifest {
 	params := make([]manifest.Parameter, 0, len(backups))
-	for componentName, componentBackup := range backups {
+	names := make([]string, 0, len(backups))
+	for componentName := range backups {
+		names = append(names, componentName)
+	}
+	sort.Strings(names) // deterministic output
+	for _, componentName := range names {
+		componentBackup := backups[componentName]
 		// TODO find a common root and output a parameters sub-tree with single `component:` declaration
 		for _, output := range componentBackup.Outputs {
 			params = append(params, manifest.Parameter{

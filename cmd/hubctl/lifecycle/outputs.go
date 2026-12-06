@@ -11,8 +11,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"os"
 	"log"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -179,6 +179,8 @@ func expandRequestedOutputs(componentName, componentDir string,
 }
 
 func parseTextOutput(textOutput []byte) parameters.RawOutputs {
+	// tolerate CRLF scripts: `Outputs:\r\n`, blank-line chunk terminator `\r\n\r\n`
+	textOutput = bytes.ReplaceAll(textOutput, []byte("\r\n"), []byte("\n"))
 	outputs := make(map[string][]string)
 	chunk := 1
 	for {
@@ -197,7 +199,7 @@ func parseTextOutput(textOutput []byte) parameters.RawOutputs {
 		}
 		textFragment := textOutput
 		i = bytes.Index(textFragment, []byte("\n\n"))
-		if i > 0 {
+		if i >= 0 {
 			textFragment = textFragment[:i]
 		}
 		if config.Trace {

@@ -62,9 +62,7 @@ func explain(args []string) error {
 		format = "yaml"
 	}
 
-	state.Explain(elaborateManifests, stateManifests, explainOpLog, explainGlobal, componentName, explainRaw, format, explainColor)
-
-	return nil
+	return state.Explain(elaborateManifests, stateManifests, explainOpLog, explainGlobal, componentName, explainRaw, format, explainColor)
 }
 
 func init() {

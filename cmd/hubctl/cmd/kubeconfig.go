@@ -50,9 +50,7 @@ func kubeconfig(args []string) error {
 		providerComponents = strings.Split(kubeconfigProviderComponent, ",")
 	}
 
-	kube.Kubeconfig(stateFiles, providerComponents, kubeconfigContextName, kubeconfigKeepPems)
-
-	return nil
+	return kube.Kubeconfig(stateFiles, providerComponents, kubeconfigContextName, kubeconfigKeepPems)
 }
 
 func init() {

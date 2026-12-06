@@ -17,3 +17,9 @@ var (
 func Version() string {
 	return fmt.Sprintf("%s %s build at %s", ref, commit, buildAt)
 }
+
+// Ref returns the build ref: a release tag (v1.2.3) for release builds or
+// a branch name (master, main, ...) for development builds.
+func Ref() string {
+	return ref
+}

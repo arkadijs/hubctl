@@ -21,15 +21,16 @@ var (
 	CEL *cel.Env
 )
 
+var celInitErr error
+
 func init() {
-	env, err := cel.NewEnv()
-	if err != nil {
-		log.Fatalf("Unable to init CEL runtime: %v", err)
-	}
-	CEL = env
+	CEL, celInitErr = cel.NewEnv()
 }
 
 func CelEval(expr string, component string, depends []string, kv map[string]interface{}) (string, error) {
+	if celInitErr != nil {
+		return "(init error)", fmt.Errorf("Unable to init CEL runtime: %v", celInitErr)
+	}
 	ast, issues := CEL.Parse(expr)
 	if issues != nil && issues.Err() != nil {
 		return "(parse error)", fmt.Errorf("CEL parse error: %v", issues.Err())

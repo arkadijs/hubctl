@@ -545,7 +545,7 @@ func TestContainsAny(t *testing.T) {
 	}
 }
 
-func TestUnion(t *testing.T) {
+func TestIntersect(t *testing.T) {
 	type args struct {
 		list  []string
 		list2 []string
@@ -555,12 +555,14 @@ func TestUnion(t *testing.T) {
 		args args
 		want []string
 	}{
-		// TODO: Add test cases.
+		{"both", args{[]string{"a", "b", "c"}, []string{"c", "x", "a"}}, []string{"c", "a"}},
+		{"disjoint", args{[]string{"a"}, []string{"b"}}, []string{}},
+		{"empty", args{nil, []string{"b"}}, []string{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := Union(tt.args.list, tt.args.list2); !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("Union() = %v, want %v", got, tt.want)
+			if got := Intersect(tt.args.list, tt.args.list2); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("Intersect() = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -1014,7 +1016,7 @@ func TestStripDotDirs(t *testing.T) {
 	}
 }
 
-func TestMustAbs(t *testing.T) {
+func TestAbs(t *testing.T) {
 	type args struct {
 		path string
 	}
@@ -1027,8 +1029,8 @@ func TestMustAbs(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := MustAbs(tt.args.path); got != tt.want {
-				t.Errorf("MustAbs() = %v, want %v", got, tt.want)
+			if got, err := Abs(tt.args.path); err != nil || got != tt.want {
+				t.Errorf("Abs() = %v, %v, want %v", got, err, tt.want)
 			}
 		})
 	}
@@ -1047,8 +1049,8 @@ func TestBasedir(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := Basedir(tt.args.paths); got != tt.want {
-				t.Errorf("Basedir() = %v, want %v", got, tt.want)
+			if got, err := Basedir(tt.args.paths); err != nil || got != tt.want {
+				t.Errorf("Basedir() = %v, %v, want %v", got, err, tt.want)
 			}
 		})
 	}
@@ -1124,7 +1126,18 @@ func TestLooksLikeSecret(t *testing.T) {
 		args args
 		want bool
 	}{
-		// TODO: Add test cases.
+		{"dotted", args{"db.password"}, true},
+		{"bare lowercase", args{"password"}, true},
+		{"bare token", args{"token"}, true},
+		{"bare capitalised", args{"Secret"}, true},
+		{"upper env style", args{"DB_PASSWORD"}, true},
+		{"camel", args{"apiToken"}, true},
+		{"qname", args{"db.password|comp"}, true},
+		{"bare qname", args{"password|comp"}, true},
+		{"whitelisted", args{"cloud.sshKey"}, false},
+		{"plain", args{"db.host"}, false},
+		{"substring only", args{"passwordless.mode"}, false},
+		{"empty", args{""}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1146,7 +1159,9 @@ func TestMaybeMaskedValue(t *testing.T) {
 		args args
 		want string
 	}{
-		// TODO: Add test cases.
+		{"masked", args{false, "password", "x"}, "(masked)"},
+		{"trace shows", args{true, "password", "x"}, "x"},
+		{"not secret", args{false, "db.host", "h"}, "h"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

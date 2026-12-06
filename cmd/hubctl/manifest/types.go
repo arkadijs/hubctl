@@ -150,16 +150,6 @@ type ParametersManifest struct {
 	Outputs    []Output    `yaml:",omitempty"`
 }
 
-type ParametersBundle struct {
-	Name       string
-	Parameters []string
-}
-
-type WellKnownParametersManifest struct {
-	Parameters []Parameter
-	Bundles    []ParametersBundle
-}
-
 func (p *Parameter) QName() string {
 	return ParameterQualifiedName(p.Name, p.Component)
 }

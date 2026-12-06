@@ -10,9 +10,9 @@ import "testing"
 
 func TestCelEval(t *testing.T) {
 	kv := map[string]interface{}{
-		"global.env":                               "prod",
+		"global.env": "prod",
 		parameterQualifiedName("app.port", "compA"): "8080",
-		OutputQualifiedName("db.host", "dbComp"):   "db.internal",
+		OutputQualifiedName("db.host", "dbComp"):    "db.internal",
 	}
 
 	got, err := CelEval(`global.env == "prod" ? "production" : "staging"`, "", nil, kv)

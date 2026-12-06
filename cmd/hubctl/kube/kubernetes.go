@@ -153,7 +153,7 @@ func firstNonEmptyEnviron(names ...string) (string, string) {
 
 func SetupKubernetes(params parameters.LockedParameters,
 	provider string, outputs parameters.CapturedOutputs,
-	context string, overwrite, keepPems bool) {
+	context string, overwrite, keepPems bool) error {
 
 	kubectl := "kubectl"
 
@@ -177,9 +177,8 @@ func SetupKubernetes(params parameters.LockedParameters,
 		}
 	}
 	if domain == "" {
-		util.MaybeFatalf("Unable to setup Kubeconfig: neither `%s` / `%s` nor HUB_DOMAIN_NAME / HUB_STACK_NAME is set",
+		return util.MaybeError("Unable to setup Kubeconfig: neither `%s` / `%s` nor HUB_DOMAIN_NAME / HUB_STACK_NAME is set",
 			kubernetesDomainOutput, kubernetesStackNameOutput)
-		return
 	}
 	if context == "" {
 		context = domain
@@ -194,16 +193,24 @@ func SetupKubernetes(params parameters.LockedParameters,
 	bearerToken := ""
 	switch flavor {
 	case "eks":
-		eksClusterName = mustOutput(params, outputs, provider, kubernetesEksClusterOutput)
+		var err error
+		eksClusterName, err = mustOutput(params, outputs, provider, kubernetesEksClusterOutput)
+		if err != nil {
+			return err
+		}
 		bearerToken, _ = mayOutput(params, outputs, provider, kubernetesApiTokenOutput)
 	case "openshift", "gke", "aks":
-		bearerToken = mustOutput(params, outputs, provider, kubernetesApiTokenOutput)
+		var err error
+		bearerToken, err = mustOutput(params, outputs, provider, kubernetesApiTokenOutput)
+		if err != nil {
+			return err
+		}
 	}
 
 	configFilename, err := kubeconfigFilename()
 	if err != nil {
 		util.WarnOnce("Unable to setup Kubeconfig: %v", err)
-		return
+		return nil
 	}
 
 	var configCmd string
@@ -227,12 +234,14 @@ func SetupKubernetes(params parameters.LockedParameters,
 			if ca, exist := mayOutput(params, outputs, provider, kubernetesApiCaCertOutput); exist && ca != "" {
 				warnClusterCaCertMismatch(configFilename, context, ca)
 			}
-			return
+			return nil
 		}
 	} else {
 		out := string(outBytes)
 		if !strings.Contains(out, "no context exists") && !strings.Contains(out, "not found") {
-			util.MaybeFatalf("kubectl failed: %v", err)
+			if err := util.MaybeError("kubectl failed: %v", err); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -255,20 +264,36 @@ func SetupKubernetes(params parameters.LockedParameters,
 	var caCert string
 	caCertExist := true
 	if flavor != "openshift" {
-		caCert = mustOutput(params, outputs, provider, kubernetesApiCaCertOutput)
+		var err error
+		caCert, err = mustOutput(params, outputs, provider, kubernetesApiCaCertOutput)
+		if err != nil {
+			return err
+		}
 	} else {
 		caCert, caCertExist = mayOutput(params, outputs, provider, kubernetesApiCaCertOutput)
 	}
 	var pemsWritten []string
 	if caCertExist {
-		writeFile(caCertFile, caCert)
+		if err := writeFile(caCertFile, caCert); err != nil {
+			return err
+		}
 		pemsWritten = append(pemsWritten, caCertFile)
 	}
 	if util.Contains([]string{"k8s-aws", "hybrid", "metal"}, flavor) {
-		writeFile(clientCertFile,
-			mustOutput(params, outputs, provider, kubernetesApiClientCertOutput))
-		writeFile(clientKeyFile,
-			mustOutput(params, outputs, provider, kubernetesApiClientKeyOutput))
+		clientCert, err := mustOutput(params, outputs, provider, kubernetesApiClientCertOutput)
+		if err != nil {
+			return err
+		}
+		if err := writeFile(clientCertFile, clientCert); err != nil {
+			return err
+		}
+		clientKey, err := mustOutput(params, outputs, provider, kubernetesApiClientKeyOutput)
+		if err != nil {
+			return err
+		}
+		if err := writeFile(clientKeyFile, clientKey); err != nil {
+			return err
+		}
 		pemsWritten = append(pemsWritten, clientCertFile, clientKeyFile)
 	}
 
@@ -277,16 +302,24 @@ func SetupKubernetes(params parameters.LockedParameters,
 		apiEndpoint = endpoint
 	}
 
+	// the first failing kubectl call stops the rest (runKubectl becomes a no-op); checked below
+	var kubectlErr error
+	runKubectl := func(args ...string) {
+		if kubectlErr == nil {
+			kubectlErr = execChecked(kubectl, args...)
+		}
+	}
+
 	clusterArgs := []string{"config", "set-cluster", domain, "--server=https://" + apiEndpoint}
 	if caCertExist {
 		clusterArgs = append(clusterArgs, "--embed-certs=true", "--certificate-authority="+caCertFile)
 	}
-	mustExec(kubectl, clusterArgs...)
+	runKubectl(clusterArgs...)
 	user := ""
 	switch flavor {
 	case "k8s-aws", "hybrid", "metal":
 		user = "admin@" + domain
-		mustExec(kubectl, "config", "set-credentials", user,
+		runKubectl("config", "set-credentials", user,
 			"--embed-certs=true",
 			"--client-key="+clientKeyFile,
 			"--client-certificate="+clientCertFile)
@@ -294,28 +327,31 @@ func SetupKubernetes(params parameters.LockedParameters,
 	case "eks":
 		user = "eks-" + eksClusterName
 		if bearerToken != "" {
-			mustExec(kubectl, "config", "set-credentials", user,
+			runKubectl("config", "set-credentials", user,
 				"--token="+bearerToken)
-			mustExec(kubectl, "config", "unset", fmt.Sprintf("users.%s.exec", user))
+			runKubectl("config", "unset", fmt.Sprintf("users.%s.exec", user))
 		} else {
-			mustExec(kubectl, "config", "set-credentials", user,
-				"--exec-api-version=client.authentication.k8s.io/v1alpha1",
+			runKubectl("config", "set-credentials", user,
+				"--exec-api-version=client.authentication.k8s.io/v1beta1",
 				"--exec-command=aws-iam-authenticator",
 				"--exec-arg=token",
 				"--exec-arg=-i",
 				"--exec-arg="+eksClusterName)
-			mustExec(kubectl, "config", "unset", fmt.Sprintf("users.%s.token", user))
+			runKubectl("config", "unset", fmt.Sprintf("users.%s.token", user))
 		}
 
 	case "openshift", "gke", "aks":
 		user = fmt.Sprintf("%s-%s", flavor, domain)
-		mustExec(kubectl, "config", "set-credentials", user,
+		runKubectl("config", "set-credentials", user,
 			"--token="+bearerToken)
 	}
-	mustExec(kubectl, "config", "set-context", context,
+	runKubectl("config", "set-context", context,
 		"--cluster="+domain,
 		"--user="+user,
 		"--namespace=kube-system")
+	if kubectlErr != nil {
+		return kubectlErr
+	}
 	switchContext := config.SwitchKubeconfigContext
 	if hubKubeconfig := os.Getenv("HUB_KUBECONFIG"); hubKubeconfig != "" {
 		os.Setenv("KUBECONFIG", hubKubeconfig)
@@ -334,7 +370,10 @@ func SetupKubernetes(params parameters.LockedParameters,
 		}
 	}
 	if switchContext {
-		mustExec(kubectl, "config", "use-context", context)
+		runKubectl("config", "use-context", context)
+		if kubectlErr != nil {
+			return kubectlErr
+		}
 	}
 	if !keepPems {
 		for _, filename := range pemsWritten {
@@ -345,6 +384,7 @@ func SetupKubernetes(params parameters.LockedParameters,
 			}
 		}
 	}
+	return nil
 }
 
 func mayOutput(params parameters.LockedParameters,
@@ -367,38 +407,37 @@ func mayOutput(params parameters.LockedParameters,
 }
 
 func mustOutput(params parameters.LockedParameters,
-	outputs parameters.CapturedOutputs, component string, candidates ...string) string {
+	outputs parameters.CapturedOutputs, component string, candidates ...string) (string, error) {
 
 	if value, exist := mayOutput(params, outputs, component, candidates...); exist {
-		return value
+		return value, nil
 	}
 	if component != "" {
-		log.Printf("Component `%s` provides no %v output(s), nor such stack parameters are found", component, candidates)
 		if len(outputs) > 0 {
 			log.Print("Outputs:")
 			parameters.PrintCapturedOutputs(outputs)
 		}
-	} else {
-		log.Printf("No %v stack parameter(s) are found", candidates)
+		return "", fmt.Errorf("Component `%s` provides no %v output(s), nor such stack parameters are found", component, candidates)
 	}
-	os.Exit(1)
-	return ""
+	return "", fmt.Errorf("No %v stack parameter(s) are found", candidates)
 }
 
-func writeFile(filename string, content string) {
-	file, err := os.Create(filename)
+func writeFile(filename string, content string) error {
+	// keys and certs: owner-only
+	file, err := os.OpenFile(filename, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
 	if err != nil {
-		log.Fatalf("Unable to open `%s` for write: %v", filename, err)
+		return fmt.Errorf("Unable to open `%s` for write: %v", filename, err)
 	}
 	wrote, err := strings.NewReader(content).WriteTo(file)
 	if err != nil || wrote != int64(len(content)) {
 		file.Close()
-		log.Fatalf("Unable to write `%s`: %v", filename, err)
+		return fmt.Errorf("Unable to write `%s`: %v", filename, err)
 	}
 	file.Close()
 	if config.Debug {
 		log.Printf("Wrote `%s`", filename)
 	}
+	return nil
 }
 
 func execOutput(name string, args ...string) ([]byte, error) {
@@ -413,11 +452,11 @@ func execOutput(name string, args ...string) ([]byte, error) {
 	return outBytes, err
 }
 
-func mustExec(name string, args ...string) {
-	_, err := execOutput(name, args...)
-	if err != nil {
-		log.Fatalf("%s failed: %v", name, err)
+func execChecked(name string, args ...string) error {
+	if _, err := execOutput(name, args...); err != nil {
+		return fmt.Errorf("%s failed: %v", name, err)
 	}
+	return nil
 }
 
 func warnClusterCaCertMismatch(configFilename, searchContext, ca string) {

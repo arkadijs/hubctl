@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/logrusorgru/aurora/v4"
 	"github.com/mattn/go-isatty"
@@ -128,10 +129,10 @@ func askOnTerminal(prompt string, secure bool) string {
 	read, err := fmt.Scanln(&input)
 	if read > 0 {
 		if err != nil {
-			log.Fatalf("Error reading input for `%s`: %v (read %d bytes)", prompt, err, read)
-		} else {
-			return input
+			Warn("Error reading input for `%s`: %v (read %d items)", prompt, err, read)
+			return ""
 		}
+		return input
 	}
 	return ""
 }
@@ -272,7 +273,8 @@ func ContainsAny(list []string, values []string) bool {
 	return false
 }
 
-func Union(list, list2 []string) []string {
+// Intersect returns elements of list2 that are also present in list, in list2 order.
+func Intersect(list, list2 []string) []string {
 	res := make([]string, 0)
 	for _, v := range list2 {
 		if Contains(list, v) {
@@ -403,7 +405,11 @@ func Value(values ...string) string {
 func Wrap(str string) string {
 	str = strings.ReplaceAll(str, "\n", "\\n")
 	if len(str) > 102 {
-		str = str[:100] + "..."
+		cut := 100
+		for cut > 0 && !utf8.RuneStart(str[cut]) {
+			cut-- // never cut a multi-byte UTF-8 character in half
+		}
+		str = str[:cut] + "..."
 	}
 	return str
 }
@@ -523,27 +529,27 @@ func StripDotDirs(path string) string {
 	}
 }
 
-func MustAbs(path string) string {
+func Abs(path string) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		log.Fatalf("Unable to convert `%s` to absolute pathname: %v", path, err)
+		return "", fmt.Errorf("Unable to convert `%s` to absolute pathname: %v", path, err)
 	}
-	return abs
+	return abs, nil
 }
 
-func Basedir(paths []string) string {
+func Basedir(paths []string) (string, error) {
 	for _, path := range paths {
 		if !strings.Contains(path, "://") {
 			if _, err := os.Stat(path); err == nil {
-				return StripDotDirs(filepath.Dir(path))
+				return StripDotDirs(filepath.Dir(path)), nil
 			}
 		}
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
-		log.Fatalf("Unable to determine current working directory: %v", err)
+		return "", fmt.Errorf("Unable to determine current working directory: %v", err)
 	}
-	return cwd
+	return cwd, nil
 }
 
 func PlainName(name string) string {
@@ -587,6 +593,7 @@ func initSecretSuffixes() []string {
 	return suffixes
 }
 
+var secretWords = []string{"password", "secret", "key", "cert", "token", "cookie", "kubeconfig"}
 var secretSuffixes = initSecretSuffixes()
 var notASecretWhitelist = []string{"cloud.sshKey"}
 
@@ -597,6 +604,10 @@ func LooksLikeSecret(name string) bool {
 	}
 	if Contains(notASecretWhitelist, name) {
 		return false
+	}
+	// a bare word: `password`, `Token`, `API_KEY` style names are covered by suffixes below
+	if Contains(secretWords, strings.ToLower(name)) {
+		return true
 	}
 	for _, suf := range secretSuffixes {
 		if strings.HasSuffix(name, suf) {

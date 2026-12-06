@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"strings"
 
 	"github.com/mattn/go-isatty"
 
@@ -20,8 +19,7 @@ import (
 )
 
 func AskParameter(parameter manifest.Parameter,
-	environment map[string]string, hubEnvironment, hubStackInstance, hubApplication string,
-	isDeploy bool) (interface{}, error) {
+	environment map[string]string) (interface{}, error) {
 
 	qName := parameter.QName()
 
@@ -61,28 +59,6 @@ func AskParameter(parameter manifest.Parameter,
 				return "(error)", fmt.Errorf("Error reading `%s`: %v", filename, err)
 			}
 			return string(bytes), nil
-		}
-	}
-
-	if hubEnvironment != "" || hubStackInstance != "" || hubApplication != "" {
-		found, v, errs := getParameterOrMaybeCreateSecret(hubEnvironment, hubStackInstance, hubApplication,
-			parameter.Name, parameter.Component, isDeploy && parameter.Empty != "allow")
-		if len(errs) > 0 {
-			where := make([]string, 0, 3)
-			if hubEnvironment != "" {
-				where = append(where, fmt.Sprintf("environment `%s`", hubEnvironment))
-			}
-			if hubStackInstance != "" {
-				where = append(where, fmt.Sprintf("stack instance `%s`", hubStackInstance))
-			}
-			if hubApplication != "" {
-				where = append(where, fmt.Sprintf("application `%s`", hubApplication))
-			}
-			util.Warn("Error query parameter `%s` in %s:\n\t%s",
-				qName, strings.Join(where, ", "), util.Errors("\n\t", errs...))
-		}
-		if found && v != "" {
-			return v, nil
 		}
 	}
 

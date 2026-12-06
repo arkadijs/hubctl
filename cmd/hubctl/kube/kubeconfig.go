@@ -22,8 +22,11 @@ import (
 	"github.com/arkadijs/hubctl/cmd/hubctl/util"
 )
 
-func Kubeconfig(filenames []string, providers []string, context string, keepPems bool) {
-	state := state.MustParseStateFiles(filenames)
+func Kubeconfig(filenames []string, providers []string, context string, keepPems bool) error {
+	state, err := state.ParseStateFiles(filenames)
+	if err != nil {
+		return err
+	}
 
 	providerState, provider := findState(state, providers)
 	if providerState == nil && config.Verbose {
@@ -42,7 +45,7 @@ func Kubeconfig(filenames []string, providers []string, context string, keepPems
 	for _, p := range state.StackParameters {
 		params[p.QName()] = p
 	}
-	SetupKubernetes(params, provider, outputs, context, config.Force, keepPems)
+	return SetupKubernetes(params, provider, outputs, context, config.Force, keepPems)
 }
 
 func findState(state *state.StateManifest, providers []string) (*state.StateStep, string) {
@@ -170,10 +173,10 @@ func writeKubeconfig(filename string, config *KubeConfig) error {
 }
 
 //lint:ignore U1000 WIP
-func addHeptioUser(configFilename, user, cluster string) {
+func addHeptioUser(configFilename, user, cluster string) error {
 	config, err := readKubeconfig(configFilename)
 	if err != nil {
-		log.Fatalf("%v", err)
+		return err
 	}
 
 	auth := KubeUser{Exec: KubeAuthPlugin{
@@ -195,8 +198,5 @@ func addHeptioUser(configFilename, user, cluster string) {
 		config.Users = append(config.Users, KubeUsers{Name: user, User: auth})
 	}
 
-	err = writeKubeconfig(configFilename, config)
-	if err != nil {
-		log.Fatalf("%v", err)
-	}
+	return writeKubeconfig(configFilename, config)
 }

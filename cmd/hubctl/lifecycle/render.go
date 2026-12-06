@@ -7,6 +7,7 @@
 package lifecycle
 
 import (
+	"fmt"
 	"log"
 	"os"
 
@@ -19,7 +20,7 @@ import (
 )
 
 func Render(manifestFilenames, stateFilenames []string, componentName,
-	templateKind, additionalParametersStr string, templates []string) {
+	templateKind, additionalParametersStr string, templates []string) error {
 
 	var stackManifest *manifest.Manifest
 	var componentsManifests []manifest.Manifest
@@ -27,23 +28,23 @@ func Render(manifestFilenames, stateFilenames []string, componentName,
 		var err error
 		stackManifest, componentsManifests, _, err = manifest.ParseManifest(manifestFilenames)
 		if err != nil {
-			log.Fatalf("Unable to parse: %v", err)
+			return fmt.Errorf("Unable to parse: %v", err)
 		}
 	}
 
 	additionalKV, err := util.ParseKvList(additionalParametersStr)
 	if err != nil {
-		log.Fatalf("Unable to parse additional parameters `%s`: %v", additionalParametersStr, err)
+		return fmt.Errorf("Unable to parse additional parameters `%s`: %v", additionalParametersStr, err)
 	}
 
 	stateFiles, errs := storage.Check(stateFilenames, "state")
 	if len(errs) > 0 {
-		log.Fatalf("Unable to check state files: %s", util.Errors2(errs...))
+		return fmt.Errorf("Unable to check state files: %s", util.Errors2(errs...))
 	}
 
 	dir, err := os.Getwd()
 	if err != nil {
-		log.Fatalf("Unable to determine current working directory: %v", err)
+		return fmt.Errorf("Unable to determine current working directory: %v", err)
 	}
 
 	if config.Debug {
@@ -70,17 +71,21 @@ func Render(manifestFilenames, stateFilenames []string, componentName,
 	if stackManifest != nil && componentName != "" {
 		order, err := manifest.GenerateLifecycleOrder(stackManifest)
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
 		stackManifest.Lifecycle.Order = order
-		manifest.CheckComponentsExist(stackManifest.Components, componentName)
+		if err := manifest.CheckComponentsExist(stackManifest.Components, componentName); err != nil {
+			return err
+		}
 		component := manifest.ComponentRefByName(stackManifest.Components, componentName)
 		componentManifest := manifest.ComponentManifestByRef(componentsManifests, component)
 
 		st, err := state.ParseState(stateFiles)
 		if err != nil {
-			util.MaybeFatalf("Failed to read %v state files to load component `%s` state: %v",
-				stateFilenames, componentName, err)
+			if err := util.MaybeError("Failed to read %v state files to load component `%s` state: %v",
+				stateFilenames, componentName, err); err != nil {
+				return err
+			}
 		}
 		stackParameters := make(parameters.LockedParameters)
 		if st != nil {
@@ -96,14 +101,16 @@ func Render(manifestFilenames, stateFilenames []string, componentName,
 			stackParameters, orderedOutputs,
 			manifest.FlattenParameters(componentManifest.Parameters, componentManifest.Meta.Name))
 		if len(errs) > 0 {
-			util.MaybeFatalf("Component `%s` parameters expansion failed:\n\t%s",
-				componentName, util.Errors("\n\t", errs...))
+			if err := util.MaybeError("Component `%s` parameters expansion failed:\n\t%s",
+				componentName, util.Errors("\n\t", errs...)); err != nil {
+				return err
+			}
 		}
 		params = parameters.MergeParameters(stackParameters, expandedComponentParameters, additionalParameters)
 	} else {
 		st, err := state.ParseState(stateFiles)
 		if err != nil {
-			log.Fatalf("Unable to load state: %s", err)
+			return fmt.Errorf("Unable to load state: %s", err)
 		}
 		stateParameters := st.StackParameters
 		if componentName != "" && st.Components != nil {
@@ -149,7 +156,8 @@ func Render(manifestFilenames, stateFilenames []string, componentName,
 	}
 	errs = processTemplatesOrdered(ref, &templateSetup, params, orderedOutputs, true, dir)
 	if len(errs) > 0 {
-		util.MaybeFatalf("Failed to process `%s` templates:\n\t%s",
+		return util.MaybeError("Failed to process `%s` templates:\n\t%s",
 			componentName, util.Errors("\n\t", errs...))
 	}
+	return nil
 }

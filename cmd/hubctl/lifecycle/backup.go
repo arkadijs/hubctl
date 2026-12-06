@@ -10,9 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -25,9 +25,9 @@ import (
 	"github.com/arkadijs/hubctl/cmd/hubctl/util"
 )
 
-func BackupCreate(request *Request, bundles []string, jsonOutput, allowPartial bool, pipe io.WriteCloser) {
+func BackupCreate(request *Request, bundles []string, jsonOutput, allowPartial bool) error {
 	if len(request.StateFilenames) == 0 {
-		log.Fatal("Backup without state file(s) is not implemented; try --state")
+		return errors.New("Backup without state file(s) is not implemented; try --state")
 	}
 
 	verb := maybeTestVerb(request.Verb, request.DryRun)
@@ -37,25 +37,20 @@ func BackupCreate(request *Request, bundles []string, jsonOutput, allowPartial b
 		config.AggWarnings = false
 	}
 
-	warnBackupFlagsNotImplemented(request)
-
 	stackManifest, componentsManifests, _, err := manifest.ParseManifest(request.ManifestFilenames)
 	if err != nil {
-		log.Fatalf("Unable to create backup: %v", err)
-	}
-
-	if pipe != nil {
-		metricTags := fmt.Sprintf("stack:%s", stackManifest.Meta.Name)
-		_, _ = pipe.Write([]byte(metricTags))
-		pipe.Close()
+		return fmt.Errorf("Unable to create backup: %v", err)
 	}
 
 	osEnv, err := initOsEnv(request.OsEnvironmentMode)
 	if err != nil {
-		log.Fatalf("Unable to parse OS environment setup: %v", err)
+		return fmt.Errorf("Unable to parse OS environment setup: %v", err)
 	}
 
-	stackBaseDir := util.Basedir(request.ManifestFilenames)
+	stackBaseDir, err := util.Basedir(request.ManifestFilenames)
+	if err != nil {
+		return err
+	}
 	componentsBaseDir := request.ComponentsBaseDir
 	if componentsBaseDir == "" {
 		componentsBaseDir = stackBaseDir
@@ -63,13 +58,17 @@ func BackupCreate(request *Request, bundles []string, jsonOutput, allowPartial b
 
 	order, err := manifest.GenerateLifecycleOrder(stackManifest)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	stackManifest.Lifecycle.Order = order
 	components := stackManifest.Components
-	checkComponentsManifests(components, componentsManifests)
+	if err := checkComponentsManifests(components, componentsManifests); err != nil {
+		return err
+	}
 	if len(request.Components) > 0 {
-		manifest.CheckComponentsExist(components, request.Components...)
+		if err := manifest.CheckComponentsExist(components, request.Components...); err != nil {
+			return err
+		}
 		components = make([]manifest.ComponentRef, 0, len(request.Components))
 		for _, componentName := range request.Components {
 			componentRef := manifest.ComponentRefByName(stackManifest.Components, componentName)
@@ -77,9 +76,13 @@ func BackupCreate(request *Request, bundles []string, jsonOutput, allowPartial b
 		}
 		order = request.Components
 	}
-	checkComponentsSourcesExist(order, components, stackBaseDir, componentsBaseDir, nil)
+	if err := checkComponentsSourcesExist(order, components, stackBaseDir, componentsBaseDir, nil); err != nil {
+		return err
+	}
 	if len(request.Components) == 0 {
-		checkLifecycleOrder(components, stackManifest.Lifecycle)
+		if err := checkLifecycleOrder(components, stackManifest.Lifecycle); err != nil {
+			return err
+		}
 	}
 
 	implementsBackup := make([]string, 0, len(order))
@@ -87,7 +90,10 @@ func BackupCreate(request *Request, bundles []string, jsonOutput, allowPartial b
 		component := manifest.ComponentRefByName(components, componentName)
 		componentManifest := manifest.ComponentManifestByRef(componentsManifests, component)
 		if util.Contains(componentManifest.Lifecycle.Verbs, request.Verb) {
-			dir := manifest.ComponentSourceDirFromRef(component, stackBaseDir, componentsBaseDir)
+			dir, err := manifest.ComponentSourceDirFromRef(component, stackBaseDir, componentsBaseDir)
+			if err != nil {
+				return err
+			}
 			impl, _ := probeImplementation(dir, verb, componentManifest)
 			if impl {
 				implementsBackup = append(implementsBackup, manifest.ComponentQualifiedNameFromRef(component))
@@ -95,32 +101,40 @@ func BackupCreate(request *Request, bundles []string, jsonOutput, allowPartial b
 		}
 	}
 	if len(request.Components) == 0 && len(implementsBackup) == 0 {
-		log.Fatalf("No component implements `%s` verb", verb)
+		return fmt.Errorf("No component implements `%s` verb", verb)
 	}
 	if len(request.Components) > 0 && len(request.Components) != len(implementsBackup) {
+		var notImplemented []string
 		for _, componentName := range request.Components {
 			if !util.Contains(implementsBackup, componentName) {
-				log.Printf("Component `%s` does not implement `%s` verb", componentName, verb)
+				notImplemented = append(notImplemented, componentName)
 			}
 		}
-		os.Exit(1)
+		return fmt.Errorf("Component(s) `%s` do not implement `%s` verb", strings.Join(notImplemented, "`, `"), verb)
 	}
 
 	optionalRequires := parseRequiresTunning(stackManifest.Lifecycle.Requires)
 	requiresOfOptionalComponents := calculateRequiresOfOptionalComponents(componentsManifests, &stackManifest.Lifecycle, stackManifest.Requires)
 	stackRequires := maybeOmitCloudRequires(stackManifest.Requires, request.EnabledClouds)
-	stackProvides := checkStackRequires(stackRequires, optionalRequires, requiresOfOptionalComponents)
+	stackProvides, err := checkStackRequires(stackRequires, optionalRequires, requiresOfOptionalComponents)
+	if err != nil {
+		return err
+	}
 
 	stateFiles, errs := storage.Check(request.StateFilenames, "state")
 	if len(errs) > 0 {
-		util.MaybeFatalf("Unable to check state files: %v", util.Errors2(errs...))
+		if err := util.MaybeError("Unable to check state files: %v", util.Errors2(errs...)); err != nil {
+			return err
+		}
 	}
 
 	var bundleFiles *storage.Files
 	if len(bundles) > 0 {
 		checked, errs := storage.Check(bundles, "backup bundle")
 		if len(errs) > 0 {
-			util.MaybeFatalf("Unable to check backup bundle files: %v", util.Errors2(errs...))
+			if err := util.MaybeError("Unable to check backup bundle files: %v", util.Errors2(errs...)); err != nil {
+				return err
+			}
 		}
 		bundleFiles = checked
 	}
@@ -131,7 +145,9 @@ func BackupCreate(request *Request, bundles []string, jsonOutput, allowPartial b
 
 	parsedState, err := state.ParseState(stateFiles)
 	if err != nil {
-		util.MaybeFatalf("Unable to load state %v: %v", request.StateFilenames, err)
+		if err := util.MaybeError("Unable to load state %v: %v", request.StateFilenames, err); err != nil {
+			return err
+		}
 	}
 
 	if config.Verbose {
@@ -172,8 +188,10 @@ func BackupCreate(request *Request, bundles []string, jsonOutput, allowPartial b
 			stackParameters, orderedOutputs,
 			manifest.FlattenParameters(componentManifest.Parameters, componentManifest.Meta.Name))
 		if len(errs) > 0 {
-			util.MaybeFatalf("Component `%s` parameters expansion failed:\n\t%s",
-				componentName, util.Errors("\n\t", errs...))
+			if err := util.MaybeError("Component `%s` parameters expansion failed:\n\t%s",
+				componentName, util.Errors("\n\t", errs...)); err != nil {
+				return err
+			}
 		}
 		componentParameters := parameters.MergeParameters(make(parameters.LockedParameters), expandedComponentParameters)
 
@@ -186,7 +204,10 @@ func BackupCreate(request *Request, bundles []string, jsonOutput, allowPartial b
 			util.Warn("Component `%s` requires setup failed: %v", componentName, err)
 		}
 
-		dir := manifest.ComponentSourceDirFromRef(component, stackBaseDir, componentsBaseDir)
+		dir, err := manifest.ComponentSourceDirFromRef(component, stackBaseDir, componentsBaseDir)
+		if err != nil {
+			return err
+		}
 		stdout, _, err := delegate(verb, component, componentManifest, componentParameters, dir, osEnv, "", stackBaseDir)
 
 		var rawOutputs parameters.RawOutputs
@@ -256,12 +277,12 @@ func BackupCreate(request *Request, bundles []string, jsonOutput, allowPartial b
 	}
 	bytes, err := marshall(&bundle)
 	if err != nil {
-		log.Fatalf("Unable to marshal backup bundle into %s: %v", format, err)
+		return fmt.Errorf("Unable to marshal backup bundle into %s: %v", format, err)
 	}
 	if bundleFiles != nil {
 		_, errs := storage.Write(bytes, bundleFiles)
 		if len(errs) > 0 {
-			log.Fatalf("Unable to write backup bundle: %s", util.Errors2(errs...))
+			return fmt.Errorf("Unable to write backup bundle: %s", util.Errors2(errs...))
 		}
 	} else {
 		fmt.Fprintf(os.Stdout, "--- %s\n", format)
@@ -271,16 +292,5 @@ func BackupCreate(request *Request, bundles []string, jsonOutput, allowPartial b
 	if config.Verbose {
 		printBackupEndBlurb(request, stackManifest)
 	}
-}
-
-func warnBackupFlagsNotImplemented(request *Request) {
-	if request.Application != "" {
-		util.Warn("Application `%s` parameters won't be used - not implemented. Parameters are loaded from state.", request.Application)
-	}
-	if request.StackInstance != "" {
-		util.Warn("Stack Instance `%s` parameters won't be used - not implemented. Parameters are loaded from state.", request.StackInstance)
-	}
-	if request.Environment != "" {
-		util.Warn("Environment `%s` parameters won't be used - not implemented. Parameters are loaded from state.", request.Environment)
-	}
+	return nil
 }

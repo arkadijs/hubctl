@@ -9,8 +9,8 @@ package state
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"log"
 	"os"
 	"regexp"
 	"sort"
@@ -48,7 +48,7 @@ type ExplainedState struct {
 }
 
 func Explain(elaborateManifests, stateFilenames []string, opLog, global bool, componentName string, rawOutputs bool,
-	format string /*text, kv, sh, json, yaml*/, color bool) {
+	format string /*text, kv, sh, json, yaml*/, color bool) error {
 
 	if (color || config.Tty) && format == "text" {
 		headColor = func(str string) string {
@@ -63,10 +63,13 @@ func Explain(elaborateManifests, stateFilenames []string, opLog, global bool, co
 	}
 
 	if opLog && format != "text" {
-		log.Fatal("Lifecycle operations log can only be explained in text format")
+		return errors.New("Lifecycle operations log can only be explained in text format")
 	}
 
-	st := MustParseStateFiles(stateFilenames)
+	st, err := ParseStateFiles(stateFilenames)
+	if err != nil {
+		return err
+	}
 	components := st.Lifecycle.Order
 	if len(components) == 0 {
 		components = effectiveOrder(st, nil)
@@ -74,7 +77,7 @@ func Explain(elaborateManifests, stateFilenames []string, opLog, global bool, co
 
 	if opLog {
 		printOpLog(st)
-		return
+		return nil
 	}
 
 	var stackManifest *manifest.Manifest
@@ -86,7 +89,7 @@ func Explain(elaborateManifests, stateFilenames []string, opLog, global bool, co
 		} else if stackManifest != nil {
 			order, err := manifest.GenerateLifecycleOrder(stackManifest)
 			if err != nil {
-				log.Fatal(err)
+				return err
 			}
 			stackManifest.Lifecycle.Order = order
 			components = stackManifest.Lifecycle.Order
@@ -98,7 +101,9 @@ func Explain(elaborateManifests, stateFilenames []string, opLog, global bool, co
 
 	if componentName != "" {
 		if stackManifest != nil {
-			manifest.CheckComponentsExist(stackManifest.Components, componentName)
+			if err := manifest.CheckComponentsExist(stackManifest.Components, componentName); err != nil {
+				return err
+			}
 		}
 		if !isV2 {
 			for i, c := range components {
@@ -138,7 +143,7 @@ func Explain(elaborateManifests, stateFilenames []string, opLog, global bool, co
 				}
 			}
 		}
-		return
+		return nil
 	}
 
 	explained := ExplainedState{
@@ -194,7 +199,6 @@ func Explain(elaborateManifests, stateFilenames []string, opLog, global bool, co
 	}
 
 	var outBytes []byte
-	var err error
 
 	switch format {
 	case "json":
@@ -206,17 +210,18 @@ func Explain(elaborateManifests, stateFilenames []string, opLog, global bool, co
 	case "sh":
 		outBytes = formatExplainedKV(&explained, componentName, true)
 	default:
-		log.Fatalf("`%s` output format is not implemented", format)
+		return fmt.Errorf("`%s` output format is not implemented", format)
 	}
 
 	if err != nil {
-		log.Fatalf("Unable to explain in `%s` format: %v", format, err)
+		return fmt.Errorf("Unable to explain in `%s` format: %v", format, err)
 	}
 
 	written, err := os.Stdout.Write(outBytes)
 	if err != nil || written != len(outBytes) {
-		log.Fatalf("Error writing output (wrote %d out of %d bytes): %v", written, len(outBytes), err)
+		return fmt.Errorf("Error writing output (wrote %d out of %d bytes): %v", written, len(outBytes), err)
 	}
+	return nil
 }
 
 var nonShellIdentRe = regexp.MustCompile(`[^a-zA-Z0-9_]+`)
@@ -467,7 +472,8 @@ func printProvides(deps map[string][]string) {
 func printOpLog(st *StateManifest) {
 	ops := st.Operations
 	if len(ops) == 0 {
-		fmt.Print("No operations log")
+		fmt.Print("No operations log\n")
+		return
 	}
 	fmt.Print("Operations:\n")
 	for _, op := range ops {

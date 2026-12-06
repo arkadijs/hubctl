@@ -40,7 +40,9 @@ func checkWritableStateFiles(statePaths []string) (*storage.Files, error) {
 	if len(errs) > 0 {
 		return nil, fmt.Errorf("unable to check state files: %s", util.Errors2(errs...))
 	}
-	storage.EnsureNoLockFiles(files)
+	if err := storage.EnsureNoLockFiles(files); err != nil {
+		return nil, err
+	}
 	return files, nil
 }
 
@@ -72,6 +74,11 @@ func MigrateStateFiles(elaboratePaths, statePaths, outputStatePaths []string, op
 	v2, report, err := ConvertV1ToV2(rawState, stackManifest, componentManifests, opts)
 	if err != nil {
 		return nil, err
+	}
+
+	if rawState.Version == CurrentStateVersion && len(outputStatePaths) == 0 {
+		// already migrated: do not rewrite, and never overwrite an earlier `.v1.bak` with v2 content
+		return report, nil
 	}
 
 	if dryRun {

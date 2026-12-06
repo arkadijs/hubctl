@@ -122,7 +122,9 @@ func waitForFqdn(ctx context.Context, fqdn string, waitSeconds int) error {
 				return nil
 			}
 		}
-		time.Sleep(10 * time.Second)
+		if err := sleepCtx(ctx, 10*time.Second); err != nil {
+			return err
+		}
 	}
 	return fmt.Errorf("Timeout waiting for `%s` to resolve", fqdn)
 }
@@ -175,7 +177,21 @@ func waitForUrl(ctx context.Context, url string, waitSeconds int) error {
 				log.Printf("`%s` responded with: %s", url, response.Status)
 			}
 		}
-		time.Sleep(interval)
+		if err := sleepCtx(ctx, interval); err != nil {
+			return err
+		}
 	}
 	return fmt.Errorf("Timeout waiting for `%s` to respond", url)
+}
+
+// sleepCtx sleeps for d, returning context.Canceled early if ctx is done (so ^C is not delayed by a poll interval).
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return context.Canceled
+	case <-t.C:
+		return nil
+	}
 }

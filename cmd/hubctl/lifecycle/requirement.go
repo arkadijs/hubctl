@@ -105,11 +105,20 @@ func prepareComponentRequires(provided map[string][]string, order []string, targ
 
 	if len(optionalNotProvided) == 0 {
 		for _, setup := range setups {
-			setupRequirement(setup.S1, setup.S2, parameters, outputs)
+			if err := setupRequirement(setup.S1, setup.S2, parameters, outputs); err != nil {
+				return optionalNotProvided, &requirementSetupError{err}
+			}
 		}
 	}
 	return optionalNotProvided, nil
 }
+
+// requirementSetupError marks a failure to prepare the environment (kubeconfig, required tool):
+// unlike a missing provider it is not downgraded to a warning for optional components.
+type requirementSetupError struct{ err error }
+
+func (e *requirementSetupError) Error() string { return e.err.Error() }
+func (e *requirementSetupError) Unwrap() error { return e.err }
 
 func maybeOmitCloudRequires(requires, enabledClouds []string) []string {
 	if !util.ContainsAny(supportedCloudRequires, requires) {
@@ -123,7 +132,7 @@ func maybeOmitCloudRequires(requires, enabledClouds []string) []string {
 		return requires
 	}
 	if util.Contains(enabledClouds, "gcp") {
-		enabledClouds = append(enabledClouds, "gcs")
+		enabledClouds = append(append([]string(nil), enabledClouds...), "gcs")
 	}
 	modified := make([]string, 0, len(requires))
 	for _, r := range requires {
@@ -160,11 +169,11 @@ func guessEnabledClouds() []string {
 }
 
 func setupRequirement(requirement string, provider string,
-	parameters parameters.LockedParameters, outputs parameters.CapturedOutputs) {
+	parameters parameters.LockedParameters, outputs parameters.CapturedOutputs) error {
 
 	switch requirement {
 	case "kubectl", "kubernetes":
-		kube.SetupKubernetes(parameters, provider, outputs, "", false, false)
+		return kube.SetupKubernetes(parameters, provider, outputs, "", false, false)
 
 	case "aws", "azure", "arm", "gcp", "gcs",
 		"tiller", "external-dns", "cert-manager",
@@ -172,7 +181,7 @@ func setupRequirement(requirement string, provider string,
 		wellKnown, err := checkRequire(requirement)
 		if wellKnown {
 			if err != nil {
-				log.Fatalf("`%s` requirement cannot be satisfied: %v", requirement, err)
+				return fmt.Errorf("`%s` requirement cannot be satisfied: %v", requirement, err)
 			}
 		} else {
 			if config.Verbose {
@@ -185,6 +194,7 @@ func setupRequirement(requirement string, provider string,
 			log.Printf("Don't know how to setup requirement `%s`", requirement)
 		}
 	}
+	return nil
 }
 
 var bins = map[string][]string{
@@ -205,10 +215,11 @@ type BinVersion struct {
 	versionRegexp *regexp.Regexp
 }
 
+// mustSemver parses built-in constants at package init: a bad literal is a programming error.
 func mustSemver(s string) *semver.Version {
 	v, err := semver.NewVersion(s)
 	if err != nil {
-		log.Fatalf("Invalid built-in semver `%s`: %v", s, err)
+		panic(fmt.Sprintf("Invalid built-in semver `%s`: %v", s, err))
 	}
 	return v
 }
@@ -224,11 +235,17 @@ var binVersion = map[string]*BinVersion{
 	"terraform": {mustSemver("0.14.0"), regexp.MustCompile(`Terraform v([\d.]+)`)},
 }
 
-func checkStackRequires(requires []string, optional, requiresOfOptionalComponents map[string][]string) map[string][]string {
+func checkStackRequires(requires []string, optional, requiresOfOptionalComponents map[string][]string) (map[string][]string, error) {
 	provided := make(map[string][]string, len(requires))
 	for _, require := range requires {
-		_, err := checkRequire(require)
+		wellKnown, err := checkRequire(require)
 		if err == nil {
+			provided[require] = []string{providedByEnv}
+			continue
+		}
+		if !wellKnown {
+			// no built-in check (e.g. `ingress`): same as setupRequirement - assume it is set up
+			util.Warn("No built-in check for stack requirement `%s`: assuming it is set up", require)
 			provided[require] = []string{providedByEnv}
 			continue
 		}
@@ -247,9 +264,9 @@ func checkStackRequires(requires []string, optional, requiresOfOptionalComponent
 			}
 			continue
 		}
-		os.Exit(1)
+		return nil, fmt.Errorf("Stack requirement `%s` cannot be satisfied: %v", require, err)
 	}
-	return provided
+	return provided, nil
 }
 
 var requirementsVerified = make(map[string]struct{})
@@ -542,7 +559,7 @@ func calculateRequiresOfOptionalComponents(componentManifests []manifest.Manifes
 	}
 	requiredBy := make(map[string][]string)
 	for _, componentManifest := range componentManifests {
-		for _, requirement := range util.Union(optionalRequirements, componentManifest.Requires) {
+		for _, requirement := range util.Intersect(optionalRequirements, componentManifest.Requires) {
 			componentName := manifest.ComponentQualifiedNameFromMeta(&componentManifest.Meta)
 			util.AppendMapList(requiredBy, requirement, componentName)
 		}

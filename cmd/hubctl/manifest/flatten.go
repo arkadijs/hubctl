@@ -118,7 +118,7 @@ func ComponentSourceDirNameFromRef(component *ComponentRef) string {
 	return component.Name
 }
 
-func ComponentSourceDirFromRef(component *ComponentRef, stackBaseDir, componentsBaseDir string) string {
+func ComponentSourceDirFromRef(component *ComponentRef, stackBaseDir, componentsBaseDir string) (string, error) {
 	dir := ""
 	source := component.Source
 	if source.Dir != "" {
@@ -139,14 +139,14 @@ func ComponentSourceDirFromRef(component *ComponentRef, stackBaseDir, components
 		}
 	}
 	if dir == "" {
-		log.Fatalf("No source directory set for component `%s`", ComponentQualifiedNameFromRef(component))
+		return "", fmt.Errorf("No source directory set for component `%s`", ComponentQualifiedNameFromRef(component))
 	}
 
 	if config.Trace {
 		log.Printf("Component `%s` source dir: `%s`", ComponentQualifiedNameFromRef(component), dir)
 	}
 
-	return dir
+	return dir, nil
 }
 
 func MakeParameters(names []string) []Parameter {
