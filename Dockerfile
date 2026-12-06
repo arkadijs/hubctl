@@ -4,7 +4,7 @@
 #   docker buildx build --platform linux/amd64,linux/arm64 -t hubctl .
 #
 # Published as ghcr.io/arkadijs/hubctl.
-FROM alpine:3.20
+FROM alpine:3.24
 
 ARG TARGETARCH
 # hubctl-extensions repository (URL or path) and branch or tag baked into the image
