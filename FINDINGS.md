@@ -10,7 +10,7 @@ Recorded: 2026-12-05. Baseline commit: `hubctl` (`arkadijs/hub`) `25bf1f2` (`mas
 
 1. **Composition (`elaborate` — `cmd/hub/compose/elaborate.go`)**:
    - Reads a stack manifest (`hub.yaml`, supporting recursive `meta.fromStack` parent stacks), parameter overlays (`params.yaml`, `params-$ENV.yaml`, `-e` overrides), optional platform state (`-s`), and each referenced component's `hub-component.yaml`.
-   - Flattens nested parameter trees into dot-notation (`manifest.FlattenParameters`, `cmd/hub/manifest/flatten.go`), enriches against `hub-well-known-parameters.yaml`, computes `lifecycle.order` (explicit or topological sort over `components[].depends` via `manifest.GenerateLifecycleOrder`, `cmd/hub/manifest/parse.go`), wires `requires`/`provides` (`connectRequires`, `elaborate.go:857-933`), and writes a multi-document YAML `hub.yaml.elaborate` (document 0 = stack manifest; documents `1..N` = component manifests).
+   - Flattens nested parameter trees into dot-notation (`manifest.FlattenParameters`, `cmd/hub/manifest/flatten.go`), (enrichment against well-known parameters was removed), computes `lifecycle.order` (explicit or topological sort over `components[].depends` via `manifest.GenerateLifecycleOrder`, `cmd/hub/manifest/parse.go`), wires `requires`/`provides` (`connectRequires`, `elaborate.go:857-933`), and writes a multi-document YAML `hub.yaml.elaborate` (document 0 = stack manifest; documents `1..N` = component manifests).
    - Note: for `kind: application`, `transformApplicationIntoComponent` (`elaborate.go:528-595`) synthesizes a single-component stack.
 
 2. **Execution (`deploy` / `undeploy` / `invoke` / `render` / `backup` — `cmd/hub/lifecycle/`)**:
@@ -198,7 +198,7 @@ To make the rename clean across both repos without breaking existing stacks:
    - `Makefile:34` has literal `$ go get -u ...` syntax error and outdated pre-modules `go get` commands (`Makefile:34, 37`).
 6. **Abrupt `os.Exit(2)` Inside Async State Writer Goroutine (`cmd/hub/state/write.go:65`) & `log.Fatalf` Overuse**:
    - `writer()` calls `os.Exit(2)` directly from a background goroutine, skipping deferred cleanup; library packages (`state`, `manifest`, `compose`, `lifecycle`) call `log.Fatalf` / `os.Exit` directly instead of returning `error`, making in-process testing harder unless refactored or tested via CLI/sub-process + targeted error-returning APIs.
-7. **Dead SuperHub / Datadog Telemetry Noise (`Makefile:14-22`, `cmd/hub/metrics/`, `cmd/hub/cmd/root.go:41`)**:
+7. **(Resolved 2026-12-06: `api/`, `metrics/`, `filecache/`, API commands and `--hub-*` flags removed entirely.) Dead SuperHub / Datadog Telemetry Noise (`Makefile:14-22`, `cmd/hub/metrics/`, `cmd/hub/cmd/root.go:41`)**:
    - Every `make` prints warnings about `METRICS_API_SECRET` and `DD_CLIENT_API_KEY` (`superhub.io` is defunct). Metrics reporting should default to disabled / opt-in only, and `Makefile` noise should be removed.
 8. **Template Substitution Whitespace Trimming (`cmd/hub/lifecycle/template.go:367`)**:
    - Curly template substitution runs `strings.TrimSpace` on every value, which can silently mangle multiline certificates/keys if not careful (worth auditing with regression tests).
@@ -270,3 +270,27 @@ Fetched and audited all relevant upstream repositories under the `epam` GitHub o
 
 ### 8.3 `epam/hubctl.io` Documentation & Tutorials
 - Contains cleaned-up reference Markdown (`docs/reference/`) and 7 runnable tutorial stacks (`docs/tutorials/010-hubctl-stack-init` through `040-aws-component`, including `020-shell-component` and `035-redis-component`) — useful both as reference material for updating `../hubctl.wiki` and as inspiration for realistic integration test fixtures.
+
+## 9. Post-modernization notes (2026-12-06)
+
+- **SaaS removal**: `cmd/hubctl/api`, `metrics`, `filecache`, all `hubctl api|login|stack|...` commands, `util metrics`, and the `--hub-*` deploy/undeploy/backup flags are gone. `lifecycle.Execute`, `compose.Elaborate`, `lifecycle.BackupCreate` and `state.InitWriter` no longer take a metrics pipe / sync callback. The `--cache` flag was removed outright (no shim). Telemetry: none.
+- **Musl build**: Go code is pure (`CGO_ENABLED=0`), so every release binary is already static; `make build-musl` additionally builds inside `golang:alpine` (musl toolchain) with `-trimpath -tags netgo,osusergo`, optional UPX (~4x smaller; the binary is ~58 MB because of the cloud SDKs). Build metadata uses a space-free timestamp because `-X` values with spaces break nested shell quoting.
+- **State writer**: a failed state write keeps the pending flag so the next tick / final flush retries instead of dropping the update.
+- **`deploy --force` on a v1 state converts it to v2** (same as `--migrate-state`); since section 10 it saves `<file>.v1.bak` first and prints a warning. Documented in the upgrade guide.
+- `hubctl extensions install` now defaults to `~/.hubctl` on a fresh machine (an existing `~/.hub` is still used).
+- Migrate report reasons actually emitted: `orphan-component`, `undeployed-component`, `not-in-component-manifest`, `missing-component-state`, `unmatched-unattributed`.
+
+## 10. Second audit round (2026-12-06)
+
+- **Decisions:** `fromStack` resolves against the declaring manifest's directory (cwd-relative fallback + deprecation warning); `--force` migrates v1 state with a `.v1.bak` copy and a warning; local state is encrypted when a key is set (elaborate/backup/restore files stay plain).
+- **Removed:** the embedded `hub-well-known-parameters.yaml` and its enrichment code (it never applied anything: nested YAML was looked up by top-level group name only). Defaults live in user manifests, component manifests, `fromStack` parents and params overlays.
+- **New:** `hubctl doctor`, `hubctl state validate`, `hubctl-extensions.yaml` contract (`version`, `minHubctl`), `util.Intersect` (was `Union`), loop-bounded `${}` expansion, property tests for lifecycle ordering/ranges, fuzz targets for output parsing and expansion (seed corpora run in `go test`).
+- **Open:** `-c` combined with `-o`/`-l` selects the union; `skipComponent` is an inline closure in `lifecycle/deploy.go` and should be extracted to be property-tested; remaining `log.Fatal` in `state.MustParse*`/lifecycle bypasses state flush.
+
+## 11. Compatibility facts and quirks (verified 2026-12-06)
+
+- **State v2 readers.** v2 was introduced by commit `3d842ce` (`feat(state): add state v2, component-scoped outputs, requires-aware replay, and state subcommands`). Everything older cannot read it: upstream `hub` (`upstream/develop` `cmd/hub/state/parse.go`) and the `hubctl` tree before `3d842ce` (`cmd/hub/state/parse.go`, line 51) both reject `state.Version != 1` in `ParseState` with ``State file version = `N` but it must be `1`; update Hub CTL`` (the pre-`3d842ce` tree says `Hub CLI`), surfaced by `MustParseStateFiles` as `Unable to load state: ...` and exit 1. They never misread a v2 file: the version check runs right after YAML parsing, before any use of `capturedOutputs`. Shared (S3/GCS/Azure) state therefore locks out any operator still on `hub` once migrated.
+- **S3 object keys are normalized, with a legacy fallback.** Upstream `hub` (and hubctl until this change) passed `url.Parse(path).Path` as the S3 `Key`, so `s3://bucket/dir/hub.state` was object `/dir/hub.state` (wire path `PUT /bucket//dir/hub.state`; the AWS CLI saw `s3://bucket//dir/hub.state`). `aws/s3.go` now uses `dir/hub.state`: `StatS3`/`ReadS3` try the normalized key first and fall back to the legacy key (warning once per path); `WriteS3` writes the normalized key and, only after that succeeded, deletes the legacy object if one exists (a failed delete, e.g. no `s3:DeleteObject`, is a warning; the normalized object wins on read). This is a migration, not a mirror: old `hub`/hubctl no longer find the state (they would start a fresh one), which is announced in a warning; the alternative (mirroring) was dropped to avoid carrying two copies. Side effect: lock objects created with `aws s3 cp` (normalized key) were previously invisible and are now honored; legacy lock keys still are. Empty keys (`s3://bucket`) are rejected. Covered by `aws/s3_key_test.go` (fake path-style S3). GCS strips the slash (`gcp/gcs.go` `noRoot`), Azure splits it away (`azure/blobs.go`).
+- **`--cache`** (default `~/.hub-cache.yaml`) selected the SuperHub API token cache file, which also held the metrics host id. Both are gone and the flag was removed completely (scripts passing it now fail with "unknown flag").
+- **`yq` flavor.** `hubctl-extensions` scripts use the Go `yq` v4 syntax (`yq e ...`, `-o=json`, `select(di == N)`), and `check-tools` asks for v4.16+. The Python `yq` 3.x jq wrapper (`pip install yq`, kislyuk) is incompatible - a dev box with that flavor first on `PATH` makes the extensions' bats tests fail even though `yq` is "installed".
+- **Third-party images.** `agilestacks/toolbox` (and the old `agilestacks/hub`) are not published by this project; docs now point to `ghcr.io/arkadijs/hubctl` where hubctl itself is meant.

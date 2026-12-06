@@ -161,3 +161,27 @@ Approved user decisions (2026-12-05): Adopt `U1–U9` + `U11`, `E1–E3` (includ
   - `state` & CLI (`integration_test.go`, `cli_state_test.go`): v1/v2 parse/write, upstream replay with `requires:` & `depends:`, v1->v2 migration & fuzzy pruning, `hubctl state convert` / `param unset` / `elaborate` CLI tests, and `crypto` & `storage` round-trip tests.
 - [ ] **Additional future test expansion (optional)**:
   - Expand `compose` (`fromStack` multi-level inheritance, `backup unbundle`) and `lifecycle` (`undeploy --guess`, `render`, `invoke`, `backup create`) hermetic integration tests.
+
+---
+
+## Phase 6: SaaS removal, musl build, audit & docs (2026-12-06)
+
+- [x] Removed the `api/` SuperHub client (`-tags api`), `metrics/` usage reporting (Datadog / metrics service), `filecache/`, the `api`/`login`/`stack`/`instance`/... CLI commands, `util metrics`, the `--hub-environment/--hub-stack-instance/--hub-application/--hub-sync/--hub-sync-skip-parameters-and-oplog/--hub-save-stack-instance-outputs` flags, the `CmdContext` metering pipe, `make build-with-api` and the `DDKey` ldflags; dropped `golang-socketio` / `gorilla/websocket` via `go mod tidy`.
+- [x] `make build-musl` (Docker, `golang:alpine`, static, `GOARCH`/`UPX` options); CI `musl` job (amd64 + arm64: build, static check, smoke test on Alpine and Debian); release job attaches `hubctl-linux-<arch>-musl[-upx]` + checksums.
+- [x] Package audits with regression tests (see the audit session report).
+- [x] Wiki synced with actual behavior; new wiki page `Upgrading-from-hub.md` (v1 -> v2 state migration, removed features, extension lookup, musl artifacts); typos and stale links fixed.
+- [ ] Regenerate `CTL-reference.md` content from `hubctl doc <dir>` once command/flag changes settle.
+
+## Phase 7: Second audit round (2026-12-06)
+- [x] Image publishing (`Dockerfile`, `image.yaml`), cosign signing + SBOMs, extensions CI (`extensions.yaml`).
+- [x] `fromStack` manifest-dir resolution; no `log.Fatal` in compose/parameters/initialize/manifest.
+- [x] `--force` v1->v2 migration with backup + message; encrypted local state; `state validate`; `doctor`; extension contract check.
+- [x] Property/fuzz tests; extensions renamed to `hubctl-*`.
+- [x] Removed embedded well-known parameters file and enrichment code.
+- [x] Extracted `skipComponent` into `lifecycle/select.go` (`SelectComponents`; `-c` is a union with `-o`/`-l`, `-c` inside the window is an error), table + property + CLI tests.
+- [x] Converted remaining `log.Fatal`/`os.Exit` in lifecycle/state/git/kube/ext/cmd to error bubble-up; `--cache` removed completely.
+
+## Phase 8: Docs consolidation (2026-12-06)
+- [x] Upgrade guide: "What changed at a glance", v2 reader compatibility (verified against upstream code), S3 key section, `--cache` history, `yq` v4 requirement, `Docker-image` wiki page, stale image/URL references.
+- [ ] Wiki: add the exact `-c` + `-o/-l` error message to the upgrade guide once the lifecycle change lands.
+- [x] S3 key normalization: normalized keys, legacy-key read fallback with warning, migrate on write (write normalized, delete legacy, warn) (`aws/s3_key_test.go`).
