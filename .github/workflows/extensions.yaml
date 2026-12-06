@@ -1,0 +1,94 @@
+name: Extensions
+
+# Runs the hubctl-extensions bats suite against the freshly built hubctl,
+# so a hubctl change that breaks the extension contract fails here.
+on:
+  push:
+    branches:
+      - "main"
+    paths:
+      - "**.go"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/extensions.yaml"
+  pull_request: {}
+  workflow_dispatch: {}
+  schedule:
+    - cron: "17 4 * * 1"   # weekly: catch extension-side drift
+
+permissions:
+  contents: read
+
+jobs:
+  bats:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out hubctl
+        uses: actions/checkout@v4
+        with:
+          path: hubctl
+
+      - name: Check out hubctl-extensions (with bats submodules)
+        uses: actions/checkout@v4
+        with:
+          repository: arkadijs/hubctl-extensions
+          path: hubctl-extensions
+          submodules: recursive
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: hubctl/go.mod
+          cache-dependency-path: hubctl/go.sum
+
+      - name: Build hubctl
+        working-directory: hubctl
+        run: go build -o "$RUNNER_TEMP/bin/hubctl" ./cmd/hubctl
+
+      # The scripts use mikefarah/yq v4 syntax (`yq e`, `-o=json`), NOT the Python jq-wrapper `yq` 3.x
+      # (Debian/Ubuntu package, `pip install yq`). ubuntu-latest preinstalls mikefarah/yq v4; use it when it is
+      # v4.16+, otherwise fall back to a pinned release so a runner image change cannot swap the flavor.
+      - name: Check mikefarah/yq v4.16+ and jq (install pinned yq if needed)
+        env:
+          YQ_VERSION: v4.44.3
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/bin"
+          yq_ok() {
+            v="$(yq --version 2>/dev/null || true)"
+            case "$v" in *mikefarah*) ;; *) return 1 ;; esac
+            n="$(printf '%s\n' "$v" | sed -n 's/.*version v\{0,1\}\([0-9][0-9.]*\).*/\1/p')"
+            case "$n" in 4.*) ;; *) return 1 ;; esac
+            [ "$(printf '%s\n4.16\n' "$n" | sort -V | head -1)" = "4.16" ]
+          }
+          if ! yq_ok; then
+            echo "preinstalled yq is missing or not mikefarah v4.16+: installing ${YQ_VERSION}"
+            curl -fsSL -o "$RUNNER_TEMP/bin/yq" \
+              "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+            chmod +x "$RUNNER_TEMP/bin/yq"
+            export PATH="$RUNNER_TEMP/bin:$PATH"
+            yq_ok
+          fi
+          yq --version
+          test "$(echo 'a: 1' | yq e .a -)" = 1
+          jq --version
+          test "$(echo '{"a":1}' | jq .a)" = 1
+          # the bats step prepends $RUNNER_TEMP/bin to PATH, so a fallback yq wins there too
+
+      - name: Run bats
+        working-directory: hubctl-extensions/tests
+        env:
+          HUBCTL_EXTENSIONS: ${{ github.workspace }}/hubctl-extensions
+        run: |
+          export PATH="$RUNNER_TEMP/bin:$GITHUB_WORKSPACE/hubctl-extensions:$GITHUB_WORKSPACE/hubctl-extensions/bin:$PATH"
+          hubctl version
+          ./bats/bin/bats --print-output-on-failure *.bats
+
+      - name: hubctl finds the extensions and the contract file
+        env:
+          HUBCTL_EXTENSIONS: ${{ github.workspace }}/hubctl-extensions
+        run: |
+          export PATH="$RUNNER_TEMP/bin:$PATH"
+          test -f "$HUBCTL_EXTENSIONS/hubctl-extensions.yaml"
+          hubctl ext ls --help >/dev/null

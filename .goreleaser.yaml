@@ -23,6 +23,8 @@ builds:
     ignore:
       - goos: windows
         goarch: arm64
+    flags:
+      - -trimpath
     ldflags:
       - -s
       - -w
@@ -43,6 +45,25 @@ archives:
 
 checksum:
   name_template: "{{ .ProjectName }}_checksums.txt"
+
+# SBOM (SPDX JSON) per archive; requires `syft` in PATH (installed by the release workflow).
+sboms:
+  - artifacts: archive
+
+# Keyless cosign signature of the checksums file (covers all archives and, via the
+# checksum list, their SBOMs). Needs `id-token: write` in the workflow.
+signs:
+  - cmd: cosign
+    signature: "${artifact}.sig"
+    certificate: "${artifact}.pem"
+    args:
+      - sign-blob
+      - --yes
+      - --output-signature=${signature}
+      - --output-certificate=${certificate}
+      - ${artifact}
+    artifacts: checksum
+    output: true
 
 snapshot:
   version_template: "{{ incpatch .Version }}-next"

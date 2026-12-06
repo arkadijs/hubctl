@@ -7,6 +7,8 @@ on:
       - "**.go"
       - "go.mod"
       - "go.sum"
+      - "Makefile"
+      - ".github/workflows/**"
   pull_request: {}
 
 permissions:
@@ -44,3 +46,56 @@ jobs:
 
       - name: Build
         run: go build -v ./cmd/hubctl
+
+  # Small static musl-toolchain binary (Alpine), smoke-tested on Alpine and glibc (Debian).
+  musl:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Build musl binary (plain and UPX-compressed)
+        run: |
+          make build-musl GOARCH=${{ matrix.arch }}
+          cp bin/linux-musl/hubctl-linux-${{ matrix.arch }}-musl /tmp/plain
+          make build-musl GOARCH=${{ matrix.arch }} UPX=1
+          mv bin/linux-musl/hubctl-linux-${{ matrix.arch }}-musl bin/linux-musl/hubctl-linux-${{ matrix.arch }}-musl-upx
+          mv /tmp/plain bin/linux-musl/hubctl-linux-${{ matrix.arch }}-musl
+
+      - name: Verify binary is static and runs on Alpine and Debian
+        run: |
+          set -eu
+          cd bin/linux-musl
+          for f in hubctl-linux-${{ matrix.arch }}-musl hubctl-linux-${{ matrix.arch }}-musl-upx; do
+            ls -l "$f"
+            if ldd "$f" 2>&1 | grep -qv 'not a dynamic executable\|statically linked'; then
+              echo "::error::$f is dynamically linked"; ldd "$f"; exit 1
+            fi
+            for image in alpine:3.20 debian:stable-slim; do
+              docker run --rm -v "$PWD/$f":/hubctl:ro "$image" /hubctl version
+            done
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hubctl-linux-${{ matrix.arch }}-musl
+          path: bin/linux-musl/hubctl-linux-${{ matrix.arch }}-musl*
+          if-no-files-found: error
+
+  # Runner image: PRs build + smoke-test only; main pushes `edge` and `sha-*` to ghcr.io.
+  image:
+    needs: musl
+    uses: ./.github/workflows/image.yaml
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
