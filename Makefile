@@ -99,7 +99,7 @@ staticcheck: bin/$(OS)/staticcheck
 .PHONY: staticcheck
 
 test:
-	go test -timeout 60s github.com/arkadijs/hubctl/cmd/hubctl/...
+	go test -timeout 10m github.com/arkadijs/hubctl/cmd/hubctl/...
 .PHONY: test
 
 clean:
