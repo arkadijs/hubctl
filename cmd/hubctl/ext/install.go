@@ -20,7 +20,7 @@ import (
 
 const (
 	ExtensionsGitRemote = "https://github.com/arkadijs/hubctl-extensions.git"
-	ExtensionsRef       = "master"
+	ExtensionsRef       = "main"
 )
 
 func defaultExtensionsDir() string {
@@ -36,7 +36,7 @@ func defaultExtensionsDir() string {
 	if _, err := os.Stat(legacyPath); err == nil {
 		return legacyPath
 	}
-	return legacyPath
+	return hubctlPath // fresh install
 }
 
 func Install(repo, ref, dir string) error {
@@ -77,6 +77,7 @@ func Install(repo, ref, dir string) error {
 	if config.Verbose {
 		log.Printf("Hub CTL extensions installed into %s", dir)
 	}
+	reportContract(dir)
 	return nil
 }
 
@@ -103,13 +104,14 @@ func Update(dir string) error {
 			return fmt.Errorf("unable to update extensions in `%s`: %w", dir, err)
 		}
 		if err := runHookInDir(dir, "post-install", false); err != nil {
-		util.Warn("Unable to run post-install hook in %s: %v", dir, err)
-	}
+			util.Warn("Unable to run post-install hook in %s: %v", dir, err)
+		}
 	}
 
 	if config.Verbose {
 		log.Printf("Hub CTL extensions updated in %s", dir)
 	}
+	reportContract(dir)
 	return nil
 }
 

@@ -62,7 +62,9 @@ func ExtensionPath(what, args []string) (string, []string, error) {
 
 	for i := len(what); i > 0; i-- {
 		suffix := strings.Join(what[0:i], "-")
-		newArgs := append(what[i:], args...)
+		newArgs := make([]string, 0, len(what[i:])+len(args))
+		newArgs = append(newArgs, what[i:]...)
+		newArgs = append(newArgs, args...)
 
 		for _, prefix := range []string{"hubctl-", "hub-"} {
 			script := prefix + suffix
@@ -118,12 +120,17 @@ func ExtensionPath(what, args []string) (string, []string, error) {
 	return "", nil, fmt.Errorf("Extension not found in %v%s, nor $PATH%s", searchDirs, printCustomHubDir, maybeInstall)
 }
 
-func RunExtension(what, args []string) {
+// RunExtension runs the extension; a non-zero exit status of the extension is returned
+// as *util.ExitError so the process exits with the same code without an extra message.
+func RunExtension(what, args []string) error {
 	code, err := runExtension(what, args)
 	if err != nil {
-		log.Fatalf("Unable to call %v extension: %v", what, err)
+		return fmt.Errorf("Unable to call %v extension: %v", what, err)
 	}
-	os.Exit(code)
+	if code != 0 {
+		return &util.ExitError{Code: code}
+	}
+	return nil
 }
 
 func runExtension(what, args []string) (int, error) {
@@ -140,6 +147,7 @@ func runExtension(what, args []string) (int, error) {
 	cmd := exec.Cmd{
 		Path:   executable,
 		Args:   append([]string{filepath.Base(executable)}, args...),
+		Env:    extensionEnv(os.Environ(), executable),
 		Stdin:  os.Stdin,
 		Stdout: os.Stdout,
 		Stderr: os.Stderr,
@@ -156,4 +164,79 @@ func runExtension(what, args []string) (int, error) {
 		return code, err
 	}
 	return 0, nil
+}
+
+// extensionEnv makes sure extension scripts can call back into hubctl via $HUBCTL / $HUB
+// (both spellings kept for compatibility) no matter how the extension was started.
+// Values already present in the environment are never overridden.
+func extensionEnv(environ []string, executable string) []string {
+	has := func(name string) bool {
+		for _, kv := range environ {
+			if strings.HasPrefix(kv, name+"=") && len(kv) > len(name)+1 {
+				return true
+			}
+		}
+		return false
+	}
+	env := append([]string(nil), environ...)
+	set := func(name, value string) {
+		if value != "" && !has(name) {
+			env = append(env, name+"="+value)
+		}
+	}
+	if bin, err := os.Executable(); err == nil {
+		set("HUBCTL", bin)
+		set("HUB", bin)
+	}
+	set("HUB_AWS_REGION", config.AwsRegion)
+	set("HUBCTL_AWS_REGION", config.AwsRegion)
+	return withExtensionBinPath(env, executable)
+}
+
+// withExtensionBinPath prepends `<dir>/bin` of the directory the extension was found in, followed
+// by `bin/` of every other existing extension directory, to $PATH so extensions can call their
+// helpers (e.g. `hubdir`) without setting up PATH themselves. Entries already in PATH are not duplicated.
+func withExtensionBinPath(env []string, executable string) []string {
+	dirs := []string{filepath.Dir(executable)}
+	dirs = append(dirs, ExtensionDirs()...)
+	var add []string
+	seen := map[string]bool{}
+	pathIdx, current := -1, ""
+	for i, kv := range env {
+		if strings.HasPrefix(kv, "PATH=") {
+			pathIdx, current = i, kv[len("PATH="):]
+		}
+	}
+	for _, p := range filepath.SplitList(current) {
+		seen[p] = true
+	}
+	for _, dir := range dirs {
+		bin := filepath.Join(dir, "bin")
+		if abs, err := filepath.Abs(bin); err == nil {
+			bin = abs
+		}
+		if seen[bin] || !isDir(bin) {
+			continue
+		}
+		seen[bin] = true
+		add = append(add, bin)
+	}
+	if len(add) == 0 {
+		return env
+	}
+	value := strings.Join(add, string(os.PathListSeparator))
+	if current != "" {
+		value += string(os.PathListSeparator) + current
+	}
+	if pathIdx >= 0 {
+		env[pathIdx] = "PATH=" + value
+	} else {
+		env = append(env, "PATH="+value)
+	}
+	return env
+}
+
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
