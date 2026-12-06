@@ -1,5 +1,5 @@
 {
-    "$id": "superhub.io/manifest.schema.json",
+    "$id": "hubctl/manifest.schema.json",
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "Manifest",
     "type": [
@@ -390,6 +390,9 @@
                     "brief": {
                         "type": "string"
                     },
+                    "description": {
+                        "type": "string"
+                    },
                     "fromEnv": {
                         "type": "string"
                     },
@@ -512,12 +515,6 @@
                     },
                     "kind": {
                         "type": "string"
-                    },
-                    "lifecycle": {
-                        "enum": [
-                            "optional",
-                            "reuse"
-                        ]
                     },
                     "fromTfVar": {
                         "type": "string"
