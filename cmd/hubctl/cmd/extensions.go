@@ -83,8 +83,7 @@ func extension(what []string, args []string) error {
 	} else {
 		util.Warn("Unable to determine path to Hub CTL executable - `hubctl <extension>` might be broken: %v", err)
 	}
-	ext.RunExtension(what, args)
-	return nil
+	return ext.RunExtension(what, args)
 }
 
 func arbitraryExtension(args []string) error {
